@@ -107,6 +107,16 @@ class TestCancel:
         r = _client().post(f"/jobs/api/{job_id}/cancel")
         assert r.status_code == 409
 
+    def test_cancel_unknown_job_returns_404(self):
+        r = _client().post("/jobs/api/999999/cancel")
+        assert r.status_code == 404
+
+    def test_terminate_hook_is_not_called_for_an_unknown_job(self):
+        killed: list[int] = []
+        client = _client(terminate_hook=lambda jid: killed.append(jid) or True)
+        assert client.post("/jobs/api/999999/cancel").status_code == 404
+        assert killed == []
+
     def test_terminate_hook_called_first(self):
         killed: list[int] = []
         job_id = _make_job("running")

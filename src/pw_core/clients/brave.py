@@ -51,6 +51,7 @@ except ImportError as e:  # pragma: no cover - exercised by bare-install CI
 
 from pw_foundation.exceptions import ClientError
 from pw_foundation.utils.env import resolve_float, resolve_int, resolve_str
+from pw_core.clients._httpx_timeout import fired_after, httpx_timeout
 
 
 class BraveSearchError(ClientError):
@@ -58,6 +59,7 @@ class BraveSearchError(ClientError):
 
 
 _DEFAULT_BASE_URL = "https://api.search.brave.com/res/v1"
+_CONNECT_TIMEOUT_ENV_VAR = "BRAVE_CONNECT_TIMEOUT_S"
 _DEFAULT_TIMEOUT = 30
 _DEFAULT_COST_PER_CALL_USD = 0.005
 
@@ -153,18 +155,15 @@ class BraveSearchClient:
         url = f"{self.base_url}/web/search"
         headers = self._headers()
 
+        timeout = httpx_timeout(self.request_timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR)
         t0 = time.monotonic()
         try:
-            resp = httpx.get(
-                url,
-                headers=headers,
-                params=params,
-                timeout=self.request_timeout,
-            )
+            resp = httpx.get(url, headers=headers, params=params, timeout=timeout)
         except httpx.TimeoutException as e:
+            limit = fired_after(timeout, e)
             raise BraveSearchError(
-                f"Brave request timed out after {self.request_timeout}s",
-                context={"query": query, "timeout": self.request_timeout},
+                f"Brave request timed out after {limit}s",
+                context={"query": query, "timeout": limit},
                 cause=e,
             )
         except httpx.HTTPError as e:
@@ -261,6 +260,7 @@ def get_client(
         BRAVE_API_KEY (required)
         BRAVE_BASE_URL (default: https://api.search.brave.com/res/v1)
         BRAVE_REQUEST_TIMEOUT (default: 30)
+        BRAVE_CONNECT_TIMEOUT_S (default: 10; read on every call)
         BRAVE_COST_PER_CALL_USD (default: 0.005)
     """
     global _client

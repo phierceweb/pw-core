@@ -257,12 +257,17 @@ class EvalRunner:
 
             if agent_cfg.parallelism > 1:
                 with ThreadPoolExecutor(max_workers=agent_cfg.parallelism) as executor:
-                    fmap = {executor.submit(_replay_one, g): g for g in goldens}
-                    for future in as_completed(fmap):
-                        result = future.result()
-                        results.append(result)
-                        done[0] += 1
-                        job.progress(current=done[0])
+                    try:
+                        fmap = {executor.submit(_replay_one, g): g for g in goldens}
+                        for future in as_completed(fmap):
+                            result = future.result()
+                            results.append(result)
+                            done[0] += 1
+                            job.progress(current=done[0])
+                    except BaseException:
+                        # Leaving the block would run every queued replay first.
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        raise
             else:
                 for golden_run in goldens:
                     result = _replay_one(golden_run)

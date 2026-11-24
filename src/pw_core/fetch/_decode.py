@@ -3,7 +3,8 @@
 A size cap on the wire bytes bounds nothing once the body is compressed — the
 decoded output is what consumes memory. Decoding runs against the same budget
 as the read, and every malformed-body failure leaves as :class:`ClientError` so
-callers have one exception to catch.
+callers have one exception to catch. :func:`read_capped` is the read side of the
+same budget.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import re
 import sys
 import zlib
 from email.message import Message
+from typing import Any
 
 from pw_foundation.exceptions import ClientError
 
@@ -20,6 +22,25 @@ _RAW_DEFLATE_WBITS = -zlib.MAX_WBITS
 _FIRST_SLICE = 256
 _SLICE = 64 * 1024
 _NOT_NUL = re.compile(rb"[^\x00]")
+_READ_SLICE = 1024 * 1024
+
+
+def read_capped(resp: Any, max_bytes: int | None) -> bytes:
+    """``resp.read()``, stopping one byte past ``max_bytes`` so an overrun is detectable.
+
+    Read in slices: ``BufferedReader.read(n)`` refuses an ``n`` near ``sys.maxsize``.
+    """
+    if max_bytes is None:
+        return resp.read()
+    out = bytearray()
+    remaining = max_bytes + 1
+    while remaining > 0:
+        chunk = resp.read(min(remaining, _READ_SLICE))
+        if not chunk:
+            break
+        out += chunk
+        remaining -= len(chunk)
+    return bytes(out)
 
 
 def _inflate(data: bytes, wbits: int, max_bytes: int | None, url: str) -> bytes:

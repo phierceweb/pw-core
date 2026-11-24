@@ -49,7 +49,7 @@ Two placeholder styles are supported. Choose based on what your prompts contain.
 
 ### Brace style (default)
 
-Uses Python's `str.format_map` with `{variable}` placeholders. Literal curly braces must be escaped as `{{` and `}}` — but an escaped word on its own (`{{name}}`) still counts as a reference to `name`: it raises `InvalidInputError` unless you pass `name=…`, and then renders as the literal `{name}`. Use `style="@@"` for a template with literal `{word}` text.
+Uses Python's `str.format_map` with `{variable}` placeholders. Literal curly braces must be escaped as `{{` and `}}`; an escaped word (`{{name}}`) renders as the literal `{name}` and needs no variable. `style="@@"` avoids the escaping in a template with many literal braces.
 
 **Best for:** Simple prompts without JSON or code examples.
 

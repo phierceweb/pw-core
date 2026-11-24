@@ -8,6 +8,7 @@ for real without live lookups.
 from __future__ import annotations
 
 import gzip
+import io
 import http.client
 import random
 import socket
@@ -1155,3 +1156,60 @@ class TestRedirectsOverTheWire:
     def test_a_redirect_to_a_non_http_url_is_refused(self, server):
         with pytest.raises(InvalidInputError, match="non-HTTP"):
             Fetcher(require_public=False, retries=0).get_text(server + "/file")
+
+
+class TestBodyRead:
+    """The body is read in bounded slices, so the cap itself is never handed to ``read()``."""
+
+    @staticmethod
+    def _buffered(body: bytes) -> _Resp:
+        resp = _Resp(body)
+        resp.read = io.BufferedReader(io.BytesIO(body)).read  # refuses amt >= sys.maxsize
+        return resp
+
+    def test_a_cap_at_sys_maxsize_reads_the_body(self, monkeypatch):
+        _script_open(monkeypatch, [self._buffered(b"ok")])
+        _, raw = Fetcher(max_bytes=sys.maxsize).get_bytes(URL)
+        assert raw == b"ok"
+
+    def test_a_cap_below_the_body_still_raises(self, monkeypatch):
+        _script_open(monkeypatch, [self._buffered(b"x" * 20)])
+        with pytest.raises(ClientError, match="exceeded max_bytes"):
+            Fetcher(max_bytes=10).get_bytes(URL)
+
+    def test_the_body_is_read_in_bounded_slices(self, monkeypatch):
+        body = b"x" * (3 * 1024 * 1024)
+        resp = _Resp(body)
+        real_read, sizes = resp.read, []
+
+        def spy(amt=None):
+            sizes.append(amt)
+            return real_read(amt)
+
+        resp.read = spy
+        _script_open(monkeypatch, [resp])
+        _, raw = Fetcher(max_bytes=10 * 1024 * 1024).get_bytes(URL)
+        assert raw == body
+        assert max(sizes) <= 1024 * 1024
+
+
+class TestEncodeHost:
+    def test_is_part_of_the_public_surface(self):
+        import pw_core.fetch as fetch
+
+        assert "encode_host" in fetch.__all__
+
+    @pytest.mark.parametrize(
+        ("host", "sent"),
+        [("bücher.example", "xn--bcher-kva.example"), ("EXAMPLE.com", "example.com")],
+    )
+    def test_encodes_a_host_as_the_fetcher_sends_it(self, host, sent):
+        from pw_core.fetch import encode_host
+
+        assert encode_host(host) == sent
+
+    def test_refuses_a_host_a_browser_could_send_elsewhere(self):
+        from pw_core.fetch import encode_host
+
+        with pytest.raises(InvalidInputError, match="may not encode as a browser sends it"):
+            encode_host("groß.de")

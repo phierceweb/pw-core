@@ -325,13 +325,15 @@ All three tables live on the shared `pw_core.llm.tracking.metadata` — `metadat
 Admin CLI, installed as the `pw-jobs` console script with the `[jobs]` extra. Reads from whatever DB the consumer project configures.
 
 ```
-pw-jobs list [--kind X] [--status Y] [--since 24h] [--created-by Z] [--limit 20]
+pw-jobs list [--kind X] [--status Y] [--since 24h] [--created-by Z] [--limit 20] [--json]
 pw-jobs show <id>
 pw-jobs retry <id>
 pw-jobs cancel <id> [--reason "..."]
 pw-jobs reclaim [--lease-seconds 300]
 pw-jobs purge --older-than 90d [--status succeeded|any] [--yes]
 ```
+
+`list --json` prints the matching rows as a JSON array (`[]` when none match) instead of the table.
 
 ### Mounting inside your own CLI
 

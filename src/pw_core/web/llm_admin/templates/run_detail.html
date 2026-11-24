@@ -15,8 +15,8 @@
 
 <h2>Sampling</h2>
 <table>
-  <tr><th>temperature</th><td>{{ run.temperature }}</td><th>top_p</th><td>{{ run.top_p }}</td><th>max_tokens</th><td>{{ run.max_tokens }}</td></tr>
-  <tr><th>seed</th><td>{{ run.seed }}</td><th>provider</th><td>{{ run.provider or '—' }}</td><th>fingerprint</th><td>{{ run.model_fingerprint or '—' }}</td></tr>
+  <tr><th>temperature</th><td>{{ '—' if run.temperature is none else run.temperature }}</td><th>top_p</th><td>{{ '—' if run.top_p is none else run.top_p }}</td><th>max_tokens</th><td>{{ '—' if run.max_tokens is none else run.max_tokens }}</td></tr>
+  <tr><th>seed</th><td>{{ '—' if run.seed is none else run.seed }}</td><th>provider</th><td>{{ run.provider or '—' }}</td><th>fingerprint</th><td>{{ run.model_fingerprint or '—' }}</td></tr>
   <tr><th>input_hash</th><td colspan="5"><code>{{ run.input_hash or '—' }}</code></td></tr>
 </table>
 

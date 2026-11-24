@@ -34,6 +34,7 @@ except ImportError as e:  # pragma: no cover - exercised by bare-install CI
 
 from pw_foundation.exceptions import ClientError
 from pw_foundation.log import get_logger
+from pw_core.clients._httpx_timeout import fired_after, httpx_timeout
 from pw_core.pricing import estimate_cost
 
 _log = get_logger(__name__)
@@ -50,11 +51,15 @@ DEFAULT_PREFLIGHT_TIMEOUT_SECONDS = 30
 # will deterministically fail every retry — don't burn API budget.
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
+# Transport failures that happen before the request leaves the client.
+_UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 # Jitter keeps parallel workers from re-hitting a saturated rate-limit
 # window in lockstep.
 _RETRY_AFTER_CAP_SECONDS = 30.0
 _RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_JITTER_FRACTION = 0.25
+_CONNECT_TIMEOUT_ENV_VAR = "OPENROUTER_CONNECT_TIMEOUT_S"
 
 
 class OpenRouterError(ClientError):
@@ -164,34 +169,41 @@ class OpenRouterClient:
         url = f"{self.base_url}/chat/completions"
         headers = self._headers()
 
-        # Retryable: timeout and _RETRYABLE_STATUS_CODES. Any other status is deterministic —
-        # retrying it just burns budget.
+        # Retryable: a failure before the request was sent, and _RETRYABLE_STATUS_CODES. Any
+        # other transport failure is not — the completion may already be generated and billed.
         resp = None
         elapsed_ms = 0
+        timeout_cfg = httpx_timeout(req_timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR)
         for attempt in range(self.retry + 1):
             t0 = time.monotonic()
             try:
-                resp = httpx.post(url, headers=headers, json=body, timeout=req_timeout)
-            except httpx.TimeoutException as e:
-                if attempt < self.retry:
+                resp = httpx.post(url, headers=headers, json=body, timeout=timeout_cfg)
+            except httpx.HTTPError as e:
+                timed_out = isinstance(e, httpx.TimeoutException)
+                unsent = isinstance(e, _UNSENT_ERRORS)
+                limit = fired_after(timeout_cfg, e)
+                if unsent and attempt < self.retry:
                     delay = _retry_delay(attempt)
                     _log.warning(
-                        "openrouter_retry_timeout",
+                        "openrouter_retry_timeout" if timed_out else "openrouter_retry_connect",
                         attempt=attempt + 1,
                         of=self.retry + 1,
                         model=model,
-                        timeout=req_timeout,
+                        timeout=limit,
                         delay_s=round(delay, 2),
                     )
                     time.sleep(delay)
                     continue
+                what = f"timed out after {limit}s" if timed_out else "failed"
                 raise OpenRouterError(
-                    f"Request timed out after {req_timeout}s (after {attempt + 1} attempt(s)): {e}",
+                    f"Request {what} (after {attempt + 1} attempt(s)): {e}",
                     context={
                         "model": model,
-                        "timeout": req_timeout,
+                        "timeout": limit,
                         "attempts": attempt + 1,
+                        "sent": not unsent,
                     },
+                    cause=e,
                 )
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.retry:
@@ -321,7 +333,11 @@ class OpenRouterClient:
         """
         url = f"{self.base_url}/models"
         try:
-            resp = httpx.get(url, headers=self._headers(), timeout=timeout)
+            resp = httpx.get(
+                url,
+                headers=self._headers(),
+                timeout=httpx_timeout(timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR),
+            )
         except httpx.TimeoutException as e:
             raise OpenRouterError(
                 f"OpenRouter preflight timed out after {timeout}s — "

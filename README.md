@@ -1,6 +1,6 @@
 # pw-core
 
-[![PyPI](https://img.shields.io/pypi/v/pw-core)](https://pypi.org/project/pw-core/)
+[![PyPI](https://img.shields.io/pypi/v/pw-core)](https://pypi.org/project/pw-core/) · [Project page](https://phierceweb.com/projects/pw-core/)
 
 Formerly published as pf-core (0.2.3–0.26.0); renamed at 0.27.0. The old PyPI releases remain but receive no updates.
 

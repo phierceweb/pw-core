@@ -67,6 +67,8 @@ pydantic wraps a validator's `InvalidInputError` because it is a `ValueError` (s
 
 Built-in self-contained HTML error pages for: 400, 403, 404, 405, 409, 422, 429, 500, 502, 503.
 
+An `HTTPException` whose status forbids a body (204, 205, 304) is answered with its headers and no page or JSON.
+
 **Custom template override**: If your project has `shared/error.html` in the template directory passed to `setup_templates`, the framework uses it instead of the built-in page (`create_app(template_dir=...)` alone does not enable it). The template receives: `title`, `code`, `heading`, `message`.
 
 **API-aware**: Requests with `Accept: application/json` get JSON responses:

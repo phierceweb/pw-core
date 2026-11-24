@@ -1001,6 +1001,15 @@ def test_validation_record_gives_up_after_three_deadlocks(tracking_db, monkeypat
     assert calls["n"] == 3
 
 
+def test_validation_record_builds_its_retry_without_a_deprecation_warning(tracking_db):
+    import warnings
+
+    run_id = LlmRunRepo().record(agent_type="drafter", model="claude-opus-4-7")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        LlmRunValidationRepo().record(run_id, validator="shape", passed=True)
+
+
 def test_validation_record_does_not_retry_non_deadlock_errors(
     tracking_db,
     monkeypatch,

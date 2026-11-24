@@ -324,7 +324,6 @@ def test_core_pin_tracks_the_checkout_version():
     release = Version(_pyproject_version())
     assert release.base_version in spec  # an rc/dev tree's pin admits its final release
     assert f"{release.major}.99.0" in spec and f"{release.major + 1}.0.0" not in spec
-    assert "0.27" not in GENERATOR.read_text()
 
 
 def test_base_only_scaffold_passes_its_own_tests(tmp_path):

@@ -8,6 +8,7 @@ tests/test_jobs/; this file covers the CLI wiring on top of it.)
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -99,6 +100,24 @@ def test_list_shows_jobs(jobs_db, kind):
     assert result.exit_code == 0
     assert "2 rows" in result.output
     assert "demo_pass" in result.output
+
+
+def test_list_json_prints_the_rows_as_a_json_array(jobs_db, kind):
+    repo = JobRepo()
+    first = repo.create(kind="demo_pass", created_by="alice")
+    second = repo.create(kind="demo_pass", created_by="bob")
+
+    result = runner.invoke(app, ["list", "--json"])
+    assert result.exit_code == 0
+    rows = json.loads(result.output)
+    assert [r["id"] for r in rows] == [second, first]
+    assert rows[0]["kind"] == "demo_pass" and rows[0]["created_by"] == "bob"
+
+
+def test_list_json_with_no_match_prints_an_empty_array(jobs_db, kind):
+    result = runner.invoke(app, ["list", "--json"])
+    assert result.exit_code == 0
+    assert json.loads(result.output) == []
 
 
 def test_list_filters_by_created_by(jobs_db, kind):

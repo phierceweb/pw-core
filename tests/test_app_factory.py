@@ -443,3 +443,36 @@ class TestHttpExceptionHeaders:
     def test_method_not_allowed_keeps_allow(self, app):
         r = TestClient(app).post("/slow-down")
         assert (r.status_code, r.headers.get("allow")) == (405, "GET")
+
+
+class TestBodilessStatuses:
+    """A status that forbids a body (204, 205, 304) gets none, whatever the client accepts."""
+
+    @pytest.fixture
+    def app(self):
+        from fastapi import HTTPException
+
+        app = create_app(title="Test", log_requests=False)
+
+        @app.get("/status/{code}")
+        async def status(code: int):
+            raise HTTPException(status_code=code, headers={"ETag": '"v1"'})
+
+        return app
+
+    @pytest.mark.parametrize("code", [204, 205, 304])
+    @pytest.mark.parametrize("accept", ["application/json", "text/html"])
+    def test_no_body_is_sent(self, app, code, accept):
+        r = TestClient(app).get(f"/status/{code}", headers={"accept": accept})
+        assert (r.status_code, r.content) == (code, b"")
+        assert "content-type" not in r.headers
+        assert r.headers.get("etag") == '"v1"'
+
+    def test_a_project_error_template_is_not_rendered_for_one(self, app, tmp_path):
+        from fastapi.templating import Jinja2Templates
+
+        (tmp_path / "shared").mkdir()
+        (tmp_path / "shared" / "error.html").write_text("<p>{{ code }} custom</p>")
+        app.state.templates = Jinja2Templates(directory=str(tmp_path))
+        r = TestClient(app).get("/status/304", headers={"accept": "text/html"})
+        assert (r.status_code, r.content) == (304, b"")

@@ -17,15 +17,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
-from pw_core.budget import (
-    CostBudgetExceeded,
-    check_budget,
-    project_cost,
-    record_blocked_run,
-)
 from pw_foundation.exceptions import InvalidInputError
 
 try:
+    from pw_core.budget import (
+        CostBudgetExceeded,
+        check_budget,
+        project_cost,
+        record_blocked_run,
+    )
     from pw_core.llm.cache import cache_lookup, cache_store, record_cache_hit
     from pw_core.llm.parse import truncated_from_usage
     from pw_core.llm.tracked import tracked_messages_call

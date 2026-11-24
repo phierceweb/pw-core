@@ -94,6 +94,7 @@ def list_jobs(
     ),
     created_by: str | None = typer.Option(None, "--created-by", help="Filter by creator."),
     limit: int = typer.Option(20, "--limit", help="Max rows."),
+    as_json: bool = typer.Option(False, "--json", help="Print the rows as a JSON array."),
 ) -> None:
     """List jobs, newest-first."""
     since_dt = datetime.now(timezone.utc) - parse_duration(since) if since else None
@@ -104,6 +105,9 @@ def list_jobs(
         created_by=created_by,
         limit=limit,
     )
+    if as_json:
+        typer.echo(_fmt_json(rows))
+        return
     if not rows:
         _stdout.print("No jobs match.")
         return

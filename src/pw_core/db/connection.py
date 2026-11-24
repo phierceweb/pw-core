@@ -25,6 +25,7 @@ from typing import Iterator
 
 from sqlalchemy import create_engine, event, pool, text
 from sqlalchemy.engine import Connection, Engine, make_url
+from sqlalchemy.exc import OperationalError
 
 from pw_foundation.exceptions import ConfigurationError
 from pw_foundation.log import get_logger
@@ -233,7 +234,22 @@ def transaction(url: str | None = None) -> Iterator[Connection]:
 
 
 def ping(url: str | None = None) -> None:
-    """Verify database connectivity (no side effects)."""
+    """Verify database connectivity (no side effects).
+
+    Raises:
+        DatabaseUnavailableError: if no URL resolves, or connecting or the probe
+            query raises an ``OperationalError`` (refused, unknown host, bad
+            credentials, timeout, lost connection), chained as ``__cause__``. The
+            URL's password is masked wherever it stands alone in the message.
+    """
     engine = get_engine(url)
-    with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except OperationalError as exc:
+        reason = str(exc.orig)
+        if engine.url.password:
+            # Whole occurrences only: a short password is also a substring of ordinary words.
+            alone = rf"(?<![A-Za-z0-9]){re.escape(engine.url.password)}(?![A-Za-z0-9])"
+            reason = re.sub(alone, "***", reason)
+        raise DatabaseUnavailableError(f"cannot connect to the database: {reason}") from exc

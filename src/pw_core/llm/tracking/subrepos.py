@@ -26,7 +26,6 @@ try:
         Retrying,
         retry_if_exception,
         stop_after_attempt,
-        wait_exponential_jitter,
     )
 except ImportError as e:  # pragma: no cover - exercised by bare-install CI
     from pw_core._extras import extra_import_error
@@ -37,6 +36,7 @@ from pw_core.db.repository import Repository
 from pw_core.db.upsert import insert_ignore, upsert
 from pw_core.llm._json import finite_json, is_non_finite, split_finite
 from pw_core.llm.tracking import schema as s
+from pw_core.utils._retry_wait import jitter_wait
 from pw_foundation.log import get_logger
 
 logger = get_logger(__name__)
@@ -137,7 +137,7 @@ class LlmRunValidationRepo(Repository):
 
         retryer = Retrying(
             stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(initial=0.1, max=1.0),
+            wait=jitter_wait(0.1, 1.0),
             retry=retry_if_exception(_is_mysql_deadlock),
             reraise=True,
             before_sleep=_log_retry,

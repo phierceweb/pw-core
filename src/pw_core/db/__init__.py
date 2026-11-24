@@ -34,6 +34,7 @@ from pw_core.db.json_compat import (
     tiny_autoinc_pk,
 )
 from pw_core.db.models import resolve_model_id
+from pw_core.db.read_only import read_only_transaction
 from pw_core.db.repository import Repository
 from pw_core.db.soft_delete import not_deleted, restore, soft_delete
 from pw_core.db.upsert import insert_ignore, upsert
@@ -75,6 +76,7 @@ __all__ = [
     "now_iso",
     "on_update_now_clause",
     "ping",
+    "read_only_transaction",
     "resolve_model_id",
     "restore",
     "row_lock_suffix",

@@ -185,6 +185,14 @@ class TestLiveFetchWithRetry:
         assert (status, body) == ("not_found", "")
         assert len(calls) == 1  # deterministic — no retry
 
+    def test_builds_its_retry_without_a_deprecation_warning(self, monkeypatch):
+        import warnings
+
+        monkeypatch.setattr(af, "fetch_url_content", lambda url: (404, "not_found", ""))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            assert _live_fetch_with_retry("https://example.com/x") == ("not_found", "")
+
     def test_410_returns_not_found(self, monkeypatch):
         monkeypatch.setattr(
             af,

@@ -753,8 +753,41 @@ class TestRefEdgeShapes:
         import time
 
         start = time.perf_counter()
-        count_remote_images("![x](https://a" * 4000)
-        assert time.perf_counter() - start < 2.0
+        count_remote_images("![x](https://a" * 20_000)
+        assert time.perf_counter() - start < 5.0
+
+    def test_a_run_of_image_openers_stays_fast(self):
+        import time
+
+        start = time.perf_counter()
+        count_remote_images("![" * 100_000)
+        images_mod._MD_RELATIVE_RE.findall("![" * 100_000)
+        assert time.perf_counter() - start < 1.0
+
+    def test_a_run_of_unclosed_img_tags_stays_fast(self):
+        import time
+
+        start = time.perf_counter()
+        count_remote_images("<img " * 20_000)
+        assert time.perf_counter() - start < 5.0
+
+    def test_url_bound_counts_the_part_after_the_scheme(self):
+        url = "https://" + "a" * 2048
+        assert count_remote_images(f"![x]({url})") == 1
+        assert count_remote_images(f"![x]({url}a)") == 0
+
+    def test_relative_ref_has_the_same_bound(self):
+        base = "https://e.com/docs/"
+        assert len(images_mod._targets(f"![x]({'a' * 2044}.png)", base)) == 1
+        assert images_mod._targets(f"![x]({'a' * 2045}.png)", base) == []
+
+    def test_img_attribute_bound_is_measured_before_src(self):
+        assert count_remote_images("<img " + " " * 2047 + 'src="https://e.com/a.png">') == 1
+        assert count_remote_images("<img " + " " * 2048 + 'src="https://e.com/a.png">') == 0
+
+    def test_alt_text_with_a_bracket_is_not_an_image(self):
+        assert count_remote_images("![a [b](https://e.com/x.png)") == 0
+        assert count_remote_images("[![a](https://e.com/x.png)](https://e.com/l)") == 1
 
     def test_uppercase_src_is_repointed(self, tmp_path):
         doc = f'<IMG SRC="{self.GOOD}" ALT="one">'

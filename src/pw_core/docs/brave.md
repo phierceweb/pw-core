@@ -115,7 +115,7 @@ Every failure raises `BraveSearchError` (subclass of `pw_foundation.exceptions.C
 
 - No API key at construction
 - Empty query
-- Network timeout (after `request_timeout` seconds, no retry)
+- Network timeout (after `request_timeout` seconds, or `BRAVE_CONNECT_TIMEOUT_S` seconds to connect; no retry)
 - Transport error (DNS, connection refused, etc.)
 - HTTP 401/403 → "auth failed"
 - HTTP 429 → "rate-limited"
@@ -136,7 +136,7 @@ from pw_core.clients.brave import get_client, BraveSearchError
 
 @retry(
     stop=stop_after_attempt(3),
-    wait=wait_exponential_jitter(initial=2, max=30),
+    wait=wait_exponential_jitter(multiplier=2, max=30),  # on tenacity 9.1 the keyword is initial
     retry=retry_if_exception_type(BraveSearchError),
 )
 def search_with_retry(query):
@@ -157,6 +157,7 @@ Brave free tier is **1 query per second**. The client never auto-sleeps — call
 | `BRAVE_API_KEY` | — (required) | Subscription token |
 | `BRAVE_BASE_URL` | `https://api.search.brave.com/res/v1` | API base URL |
 | `BRAVE_REQUEST_TIMEOUT` | `30` | Per-request socket timeout (seconds) |
+| `BRAVE_CONNECT_TIMEOUT_S` | `10` | Seconds allowed to connect, within the request timeout; `0` or less = no separate bound |
 | `BRAVE_COST_PER_CALL_USD` | `0.005` | Logged cost per call |
 
 Resolved through [`utils.env`](https://github.com/phierceweb/pw-foundation/blob/main/src/pw_foundation/docs/env.md): an explicit `get_client(...)` argument wins over the env var, which wins over the default. A malformed value warns and falls back to the default rather than raising.

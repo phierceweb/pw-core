@@ -79,16 +79,20 @@ _USAGE = cast(
 )
 
 
-def _converter_code(module: str) -> tuple[CodeType, ...]:
+def _converter_code(module: str, owner: str, method: str) -> tuple[CodeType, ...]:
     try:
-        return (importlib.import_module(module).FuncParamType.convert.__code__,)
+        return (getattr(getattr(importlib.import_module(module), owner), method).__code__,)
     except (ImportError, AttributeError):
         return ()
 
 
-# click's FuncParamType, which runs a typer parser=, turns a ValueError into a usage error
-# showing only the raw value, and InvalidInputError is one.
-_CONVERTERS = frozenset(_converter_code("typer._click.types") + _converter_code("click.types"))
+# What runs a typer parser= (typer's own coercion on 0.29+, click's FuncParamType on older typer)
+# turns a ValueError into a usage error, and InvalidInputError is one.
+_CONVERTERS = frozenset(
+    _converter_code("typer._coercion", "AdapterRuntimeParam", "_coerce_value")
+    + _converter_code("typer._click.types", "FuncParamType", "convert")
+    + _converter_code("click.types", "FuncParamType", "convert")
+)
 
 
 def _also_a_builtin_error(cls: type) -> bool:
@@ -99,7 +103,7 @@ def _also_a_builtin_error(cls: type) -> bool:
 
 
 def _parser_flow_exception(exc: BaseException) -> FlowException | None:
-    """The InvalidInputError a ``parser=`` raised, when click's conversion turned it into ``exc``."""
+    """The InvalidInputError a ``parser=`` raised, when typer's conversion turned it into ``exc``."""
     raised = exc.__context__
     tb = None if raised is None else raised.__traceback__
     if raised is None or tb is None or tb.tb_frame.f_code not in _CONVERTERS:
@@ -144,8 +148,8 @@ def run_cli(app: typer.Typer, *, args: list[str] | None = None) -> None:
     - ``typer.Exit(N)`` — exits with N (see below).
     - ``ClickException`` (bad option, missing argument, ``typer.BadParameter``)
       — shows the usage message, exits with the exception's own ``exit_code``
-      (2 for usage errors, 1 otherwise). The usage error click makes of an
-      ``InvalidInputError`` from a ``parser=`` is answered as that error.
+      (2 for usage errors, 1 otherwise). The usage error an ``InvalidInputError``
+      from a ``parser=`` becomes is answered as that error.
     - ``FlowException`` — prints message to stderr, exits 1. So does a pydantic
       ``ValidationError`` holding one a validator raised (``InvalidInputError``):
       the first one's message, whatever else the error holds.

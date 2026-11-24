@@ -91,6 +91,14 @@ def test_llm_extra_composes_validate_http_and_retry() -> None:
     assert "tenacity" in names
 
 
+@pytest.mark.parametrize("extra", ["llm", "articles"])
+def test_tenacity_floor_admits_9_1(extra: str) -> None:
+    from packaging.requirements import Requirement
+
+    (tenacity,) = [d for d in _extra(extra) if _dist_name(d) == "tenacity"]
+    assert Requirement(tenacity).specifier.contains("9.1.4")
+
+
 @pytest.mark.parametrize(
     "extra, must_reference",
     [

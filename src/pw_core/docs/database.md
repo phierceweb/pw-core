@@ -125,6 +125,24 @@ with transaction() as conn:
     )
 ```
 
+### Read-only transactions
+
+`read_only_transaction()` (`pw_core.db.read_only`, re-exported from `pw_core.db`) yields a `Connection` on which the database itself refuses writes — `INSERT`/`UPDATE`/`DELETE`, DDL, a data-modifying CTE. Use it to run SQL you did not write, such as a `query "SELECT ..."` CLI command, instead of branching on the dialect yourself:
+
+```python
+from sqlalchemy import text
+from pw_core.db import read_only_transaction
+
+with read_only_transaction() as conn:
+    rows = conn.execute(text(sql)).fetchall()
+```
+
+- A refused statement raises SQLAlchemy's `DBAPIError`; the subclass is the driver's (`InternalError` on Postgres, `OperationalError` on MySQL and SQLite), so catch the base class.
+- The switch covers the connection for the whole block, not one transaction: a `commit()` inside the block, MySQL's implicit commit before DDL, and a statement string that commits before it writes are all still refused. On a pool that hands one connection to every borrower (`StaticPool`, used for in-memory SQLite) the switch applies to all of them and ends when any of them returns the connection.
+- The connection comes from the pool and is switched back when it returns there, however the block ends; one that cannot be switched back is discarded. A session that was already read-only (a server or role default, your own connect hook) is left read-only; if the server cannot report that setting, the block raises the driver's error before switching anything.
+- It is not tested on MariaDB, where it reads `@@session.transaction_read_only`: MariaDB has that variable from 11.1 (`tx_read_only` before it), and on an older server the block raises the driver's error before switching anything.
+- It is a guard against mistakes, not a sandbox. SQL that turns the switch off itself (`SET SESSION ... READ WRITE`, `BEGIN READ WRITE`, `PRAGMA query_only = OFF`) writes again, as does a connection you `invalidate()` inside the block (it reconnects without the switch), and some side effects are not table writes: on SQLite other `PRAGMA`s and `ATTACH` still run (a `journal_mode` change persists; `ATTACH` creates an empty file), and Postgres or MySQL session locks can still be taken until the block ends. Run untrusted SQL under a database role that holds no write privilege.
+
 ### Key patterns
 
 **Named parameters**: Always use `:name` style, never `%s`:
@@ -352,10 +370,14 @@ sql = f"SELECT * FROM items WHERE category_id = :cid {not_deleted()}"
 ## Connectivity check
 
 ```python
-from pw_core.db import transaction, ping
+from pw_core.db import ping
 
-ping()  # raises if database is unreachable
+ping()  # runs SELECT 1
 ```
+
+`ping()` raises `DatabaseUnavailableError` when connecting or the `SELECT 1` raises SQLAlchemy's `OperationalError`: a refused connection, an unknown host, bad credentials, an unknown database, a connect timeout, or a pooled connection the server has since dropped. The message carries the driver's reason with the URL's password replaced by `***` wherever it stands alone, as in `cannot connect to the database: (2003, "Can't connect to MySQL server on '127.0.0.1' ([Errno 61] Connection refused)")`, and the `OperationalError` is chained as `__cause__`. A missing `DATABASE_URL` raises it too (see [URL resolution](#url-resolution)). It is a `ConfigurationError`, so `run_cli` prints the message and exits 1.
+
+Other errors raise as themselves: a missing driver, a malformed URL, a SQLite file that isn't a database.
 
 ## Testing
 

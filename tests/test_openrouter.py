@@ -435,11 +435,11 @@ class TestRetry:
         assert mock_post.call_count == 2
 
     @patch("pw_core.clients.openrouter.httpx.post")
-    def test_retry_on_timeout(self, mock_post, sleeps):
+    def test_retry_on_connect_timeout(self, mock_post, sleeps):
         import httpx
 
         mock_post.side_effect = [
-            httpx.TimeoutException("timed out"),
+            httpx.ConnectTimeout("timed out"),
             self._resp(),
         ]
         client = OpenRouterClient(api_key="k", retry=1)
@@ -537,7 +537,7 @@ class TestPreflight:
         mock_get.return_value = resp
         client = OpenRouterClient(api_key="k", request_timeout=600)
         client.preflight()
-        assert mock_get.call_args.kwargs["timeout"] < 60
+        assert mock_get.call_args.kwargs["timeout"].read < 60
 
     @patch("pw_core.clients.openrouter.httpx.get")
     def test_per_call_timeout_respected(self, mock_get):
@@ -547,7 +547,7 @@ class TestPreflight:
         mock_get.return_value = resp
         client = OpenRouterClient(api_key="k")
         client.preflight(timeout=5)
-        assert mock_get.call_args.kwargs["timeout"] == 5
+        assert mock_get.call_args.kwargs["timeout"].read == 5
 
     @patch("pw_core.clients.openrouter.httpx.get")
     def test_401_raises_with_actionable_message(self, mock_get):
@@ -697,7 +697,7 @@ class TestRetryPacing:
     def test_timeout_retry_sleeps(self, mock_post, sleeps):
         import httpx
 
-        mock_post.side_effect = [httpx.TimeoutException("timed out"), self._resp()]
+        mock_post.side_effect = [httpx.ConnectTimeout("timed out"), self._resp()]
         client = OpenRouterClient(api_key="k", retry=1)
         self._chat(client)
         assert len(sleeps) == 1
@@ -707,7 +707,7 @@ class TestRetryPacing:
     def test_exhausted_timeout_no_final_sleep(self, mock_post, sleeps):
         import httpx
 
-        mock_post.side_effect = httpx.TimeoutException("timed out")
+        mock_post.side_effect = httpx.ConnectTimeout("timed out")
         client = OpenRouterClient(api_key="k", retry=1)
         with pytest.raises(OpenRouterError):
             self._chat(client)
@@ -886,3 +886,197 @@ class TestPromptTokensExcludesCachedInput:
         client = OpenRouterClient(api_key="k")
         _, usage = client.chat(messages=[{"role": "user", "content": "Hi"}], model="test/model")
         assert usage["prompt_tokens"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Timeouts: a connect bound within the request timeout; retry only an unsent request
+# ---------------------------------------------------------------------------
+
+
+class TestTimeouts:
+    """Connecting is bounded apart from the request timeout, and a timeout is retried only
+    when the request provably never left the client (connect or pool). A read or write
+    timeout means the completion may already be generated and billed."""
+
+    def _resp(self, body="ok"):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.text = body
+        resp.headers = {}
+        resp.json.return_value = {"choices": [{"message": {"content": body}}], "usage": {}}
+        return resp
+
+    def _chat(self, client, **kwargs):
+        return client.chat(messages=[{"role": "user", "content": "x"}], model="m", **kwargs)
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_connect_is_bounded_within_the_request_timeout(self, mock_post, monkeypatch):
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.return_value = self._resp()
+        self._chat(OpenRouterClient(api_key="k", request_timeout=120))
+        timeout = mock_post.call_args.kwargs["timeout"]
+        assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (10, 120, 120, 120)
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_connect_bound_never_exceeds_the_request_timeout(self, mock_post, monkeypatch):
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.return_value = self._resp()
+        self._chat(OpenRouterClient(api_key="k", request_timeout=5))
+        assert mock_post.call_args.kwargs["timeout"].connect == 5
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_connect_bound_comes_from_env(self, mock_post, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_CONNECT_TIMEOUT_S", "3")
+        mock_post.return_value = self._resp()
+        self._chat(OpenRouterClient(api_key="k", request_timeout=120))
+        assert mock_post.call_args.kwargs["timeout"].connect == 3
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_connect_bound_off_at_zero(self, mock_post, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_CONNECT_TIMEOUT_S", "0")
+        mock_post.return_value = self._resp()
+        self._chat(OpenRouterClient(api_key="k", request_timeout=120))
+        assert mock_post.call_args.kwargs["timeout"].connect == 120
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_per_call_timeout_keeps_the_connect_bound(self, mock_post, monkeypatch):
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.return_value = self._resp()
+        self._chat(OpenRouterClient(api_key="k", request_timeout=120), timeout=30)
+        timeout = mock_post.call_args.kwargs["timeout"]
+        assert (timeout.connect, timeout.read) == (10, 30)
+
+    @patch("pw_core.clients.openrouter.httpx.get")
+    def test_preflight_connect_is_bounded(self, mock_get, monkeypatch):
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"data": []}
+        mock_get.return_value = resp
+        OpenRouterClient(api_key="k").preflight(timeout=30)
+        timeout = mock_get.call_args.kwargs["timeout"]
+        assert (timeout.connect, timeout.read) == (10, 30)
+
+    @pytest.mark.parametrize("exc_type", ["ReadTimeout", "WriteTimeout"])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_timeout_after_sending_is_not_retried(self, mock_post, sleeps, exc_type):
+        import httpx
+
+        mock_post.side_effect = [getattr(httpx, exc_type)("slow"), self._resp()]
+        client = OpenRouterClient(api_key="k", retry=2)
+        with pytest.raises(OpenRouterError) as exc:
+            self._chat(client)
+        assert mock_post.call_count == 1
+        assert sleeps == []
+        assert exc.value.context["attempts"] == 1
+        assert exc.value.context["sent"] is True
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_an_unclassified_timeout_counts_as_sent(self, mock_post, sleeps):
+        import httpx
+
+        mock_post.side_effect = [httpx.TimeoutException("timed out"), self._resp()]
+        with pytest.raises(OpenRouterError) as exc:
+            self._chat(OpenRouterClient(api_key="k", retry=1))
+        assert mock_post.call_count == 1
+        assert exc.value.context["sent"] is True
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_an_unsent_timeout_that_exhausts_retries_reports_sent_false(self, mock_post, sleeps):
+        import httpx
+
+        mock_post.side_effect = httpx.ConnectTimeout("no route")
+        with pytest.raises(OpenRouterError) as exc:
+            self._chat(OpenRouterClient(api_key="k", retry=1))
+        assert mock_post.call_count == 2
+        assert (exc.value.context["attempts"], exc.value.context["sent"]) == (2, False)
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_connect_timeout_reports_the_connect_bound(self, mock_post, monkeypatch):
+        import httpx
+
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.side_effect = httpx.ConnectTimeout("no route")
+        with pytest.raises(OpenRouterError, match=r"timed out after 10s") as exc:
+            self._chat(OpenRouterClient(api_key="k", request_timeout=120))
+        assert exc.value.context["timeout"] == 10
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_retried_connect_timeout_logs_the_connect_bound(
+        self, mock_post, sleeps, monkeypatch, caplog
+    ):
+        import httpx
+
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.side_effect = [httpx.ConnectTimeout("no route"), self._resp()]
+        with caplog.at_level("WARNING"):
+            self._chat(OpenRouterClient(api_key="k", request_timeout=120, retry=1))
+        retries = [r.msg for r in caplog.records if "openrouter_retry_timeout" in r.getMessage()]
+        assert [r["timeout"] for r in retries] == [10]
+
+    @pytest.mark.parametrize("exc_type", ["ReadTimeout", "WriteTimeout", "PoolTimeout"])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_any_other_timeout_reports_the_request_timeout(self, mock_post, monkeypatch, exc_type):
+        import httpx
+
+        monkeypatch.delenv("OPENROUTER_CONNECT_TIMEOUT_S", raising=False)
+        mock_post.side_effect = getattr(httpx, exc_type)("slow")
+        with pytest.raises(OpenRouterError, match=r"timed out after 120s") as exc:
+            self._chat(OpenRouterClient(api_key="k", request_timeout=120))
+        assert exc.value.context["timeout"] == 120
+
+    @pytest.mark.parametrize("exc_type", ["ReadError", "RemoteProtocolError", "WriteError"])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_transport_failure_after_sending_raises_openrouter_error(
+        self, mock_post, sleeps, exc_type
+    ):
+        import httpx
+
+        failure = getattr(httpx, exc_type)("connection reset")
+        mock_post.side_effect = [failure, self._resp()]
+        with pytest.raises(OpenRouterError, match="connection reset") as exc:
+            self._chat(OpenRouterClient(api_key="k", retry=2))
+        assert mock_post.call_count == 1
+        assert sleeps == []
+        assert (exc.value.context["attempts"], exc.value.context["sent"]) == (1, True)
+        assert exc.value.__cause__ is failure
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_refused_connection_is_retried(self, mock_post, sleeps):
+        import httpx
+
+        mock_post.side_effect = [httpx.ConnectError("refused"), self._resp()]
+        content, _usage = self._chat(OpenRouterClient(api_key="k", retry=1))
+        assert content == "ok"
+        assert mock_post.call_count == 2
+        assert len(sleeps) == 1
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_refused_connection_that_exhausts_retries_reports_sent_false(self, mock_post, sleeps):
+        import httpx
+
+        mock_post.side_effect = httpx.ConnectError("refused")
+        with pytest.raises(OpenRouterError, match="refused") as exc:
+            self._chat(OpenRouterClient(api_key="k", retry=1))
+        assert mock_post.call_count == 2
+        assert (exc.value.context["attempts"], exc.value.context["sent"]) == (2, False)
+
+    @patch("pw_core.clients.openrouter.httpx.get")
+    def test_preflight_connect_bound_off_at_zero(self, mock_get, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_CONNECT_TIMEOUT_S", "0")
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"data": []}
+        mock_get.return_value = resp
+        OpenRouterClient(api_key="k").preflight(timeout=30)
+        assert mock_get.call_args.kwargs["timeout"].connect == 30
+
+    @pytest.mark.parametrize("exc_type", ["ConnectTimeout", "PoolTimeout"])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_timeout_before_sending_is_retried(self, mock_post, sleeps, exc_type):
+        import httpx
+
+        mock_post.side_effect = [getattr(httpx, exc_type)("no route"), self._resp()]
+        content, _ = self._chat(OpenRouterClient(api_key="k", retry=1))
+        assert content == "ok"
+        assert mock_post.call_count == 2

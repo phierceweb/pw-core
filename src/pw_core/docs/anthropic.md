@@ -85,7 +85,7 @@ content, usage = client.chat(
 
 - Caches tools+system as the stable prefix — the right shape for batch runs (shared system prompt, varying user content). Cache reads bill a fraction of the input rate (0.1x on most models, less on some); writes 1.25x (`5m`) / 2x (`1h`).
 - Verify via the returned usage dict: `cache_write_tokens` on the first call, `cache_read_tokens` on later calls inside the TTL. `usage["cost_usd"]` includes cache read/write costs — the built-in Anthropic rates carry each model's published cache pricing (writes 1.25x input for `5m`, 2x for `1h`), and the call's `cache_ttl` selects the write rate. Override per model with `pw_core.pricing.register_rates()`.
-- Silently no-ops below the model-dependent minimum prefix (1024–4096 tokens). Any byte change before the breakpoint invalidates the cache.
+- Silently no-ops below the model-dependent minimum prefix (512–4096 tokens; 512 on the Claude 5.5 models). Any byte change before the breakpoint invalidates the cache.
 - `cache_system=True` with no system message is a no-op — safe to set per-agent in router config across agents with and without system prompts.
 
 ## Class

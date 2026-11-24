@@ -62,14 +62,19 @@ _SVG_SCAN_BYTES = 4096
 
 _MD_REF_END = r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)"""
 
-# Remote refs only — local paths and other schemes (data:, file:) never match.
-_MD_REMOTE_RE = re.compile(r"!\[[^\]]*\]\((https?://[^)\s]++)" + _MD_REF_END)
+# Remote refs only — local paths and other schemes (data:, file:) never match. The
+# length bounds keep a run of unterminated refs or tags linear to scan.
+_MD_REMOTE_RE = re.compile(r"!\[[^\[\]]*\]\((https?://[^)\s]{1,2048}+)" + _MD_REF_END)
 
 # Relative refs, resolved only against a caller-supplied base_url. The lookahead
 # excludes already-localized ``images/`` refs, absolute paths, and data: URIs.
-_MD_RELATIVE_RE = re.compile(r"!\[[^\]]*\]\((?!https?://|images/|/|data:)([^)\s]++)" + _MD_REF_END)
+_MD_RELATIVE_RE = re.compile(
+    r"!\[[^\[\]]*\]\((?!https?://|images/|/|data:)([^)\s]{1,2048}+)" + _MD_REF_END
+)
 
-_HTML_REMOTE_RE = re.compile(r"""<img\b[^>]*?\bsrc=["'](https?://[^"']+)["']""", re.IGNORECASE)
+_HTML_REMOTE_RE = re.compile(
+    r"""<img\b[^>]{0,2048}?\bsrc=["'](https?://[^"']+)["']""", re.IGNORECASE
+)
 
 # OSError covers urllib's HTTPError/URLError (subclasses) plus disk-write errors.
 # The rest are what a malformed body raises through an *injected* fetcher —

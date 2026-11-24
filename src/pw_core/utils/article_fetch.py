@@ -37,7 +37,6 @@ try:
         Retrying,
         retry_if_exception_type,
         stop_after_attempt,
-        wait_exponential_jitter,
     )
 except ImportError as e:  # pragma: no cover - exercised by bare-install CI
     from pw_core._extras import extra_import_error
@@ -58,6 +57,7 @@ from pw_core.utils._article_extract import (  # noqa: F401 — helpers re-export
     looks_binary,
 )
 from pw_core.utils._article_extract import _HAS_DEPS as _EXTRACT_HAS_DEPS
+from pw_core.utils._retry_wait import jitter_wait
 from pw_core.utils.urls import (
     canonical_url,
     domain_of,
@@ -242,10 +242,7 @@ def _live_fetch_with_retry(url: str) -> tuple[str, str]:
 
     retryer = Retrying(
         stop=stop_after_attempt(_RETRY_ATTEMPTS),
-        wait=wait_exponential_jitter(
-            initial=_RETRY_INITIAL_WAIT,
-            max=_RETRY_MAX_WAIT,
-        ),
+        wait=jitter_wait(_RETRY_INITIAL_WAIT, _RETRY_MAX_WAIT),
         retry=retry_if_exception_type(_TransientFetchError),
         reraise=True,
     )

@@ -273,8 +273,8 @@ class TestRunCliUsageErrors:
 
 
 class TestRunCliParserErrors:
-    """click turns a ValueError from a ``parser=`` into a usage error showing only the raw
-    value; an InvalidInputError is one, and run_cli answers it as the FlowException."""
+    """A ValueError from a ``parser=`` becomes a usage error; an InvalidInputError is one,
+    and run_cli answers it as the FlowException."""
 
     def _run(self, parse, capsys):
         app = create_cli("test")
@@ -310,6 +310,52 @@ class TestRunCliParserErrors:
         code, err = self._run(lambda value: Count(n=value).n, capsys)
         assert code == 1
         assert "count must be even, got 5" in err
+
+    @staticmethod
+    def _refuse(value):
+        raise InvalidInputError(f"count must be even, got {value}")
+
+    def _answer(self, app, args, capsys):
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(app, args=args)
+        return exc_info.value.code, capsys.readouterr().err
+
+    def test_one_from_an_argument_parser_is_answered_too(self, capsys):
+        app = create_cli("test")
+
+        @app.command()
+        def run(count: int = typer.Argument(..., parser=self._refuse)):
+            print(count)
+
+        code, err = self._answer(app, ["run", "5"], capsys)
+        assert code == 1
+        assert "count must be even, got 5" in err
+        assert "Usage" not in err
+
+    def test_one_from_a_list_option_parser_is_answered_too(self, capsys):
+        app = create_cli("test")
+
+        @app.command()
+        def run(count: list[int] = typer.Option(..., parser=self._refuse)):
+            print(count)
+
+        code, err = self._answer(app, ["run", "--count", "5"], capsys)
+        assert code == 1
+        assert "count must be even, got 5" in err
+        assert "Usage" not in err
+
+    def test_one_for_a_value_from_an_envvar_is_answered_too(self, capsys, monkeypatch):
+        monkeypatch.setenv("PW_TEST_CLI_COUNT", "5")
+        app = create_cli("test")
+
+        @app.command()
+        def run(count: int = typer.Option(..., envvar="PW_TEST_CLI_COUNT", parser=self._refuse)):
+            print(count)
+
+        code, err = self._answer(app, ["run"], capsys)
+        assert code == 1
+        assert "count must be even, got 5" in err
+        assert "Usage" not in err
 
     def test_a_plain_value_error_stays_a_usage_error(self, capsys):
         def parse(value):

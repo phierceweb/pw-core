@@ -2,6 +2,51 @@
 
 Notable changes to pw-core, newest first.
 
+## v1.1.0 — 2026-12-06
+
+### Added
+- `pw_core.db.read_only_transaction()`: a connection on which the database refuses DML and DDL, a
+  write after a `commit()` included — SQLite, Postgres and MySQL. A session that is already
+  read-only stays so.
+- `pw_core.fetch.encode_host` is public: the host encoding `Fetcher` applies to every URL.
+- `pw-jobs list --json` prints the rows as a JSON array.
+
+### Changed
+- The OpenRouter client retries a timeout only when the request was never sent (a connect or pool
+  timeout); a read or write timeout raises `OpenRouterError` on the first attempt, with `sent` in its
+  context. The OpenRouter and Brave clients bound connecting apart from the request timeout, by
+  default; `OPENROUTER_CONNECT_TIMEOUT_S` and `BRAVE_CONNECT_TIMEOUT_S` set the bound or turn it off.
+- OpenRouter `chat()` raises `OpenRouterError` for an `httpx.HTTPError` transport failure, with the
+  `httpx` error as its `__cause__`. A failure to connect (a refused connection, a DNS failure) is
+  retried (log event `openrouter_retry_connect`); a reset or any other transport failure is not.
+- An OpenRouter or Brave timeout error names the bound that fired: the connect bound for a connect
+  timeout, else the request timeout.
+- tenacity 9.2 raises no `DeprecationWarning` from pw-core's retries.
+- The jobs admin cancel route answers 404, not 409, for an unknown job and does not call
+  `terminate_hook` for it; 409 means the job is already terminal.
+
+### Fixed
+- `pw_core.llm.prompts.render`: an escaped word (`{{name}}`) renders as the literal `{name}`
+  without needing a `name` variable.
+- Importing `pw_core.llm.step` without SQLAlchemy raises the `ImportError` that names the
+  `[tracking]` extra, not a raw `ModuleNotFoundError`.
+- An `HTTPException` with status 204, 205 or 304 is answered with its headers and no body.
+- `run_cli` on typer 0.29 and later: an `InvalidInputError` raised by a `parser=` prints its message
+  and exits 1.
+- The LLM admin run page shows `—` for an unset `temperature`, `top_p`, `max_tokens` or `seed`
+  instead of `None`.
+- `pw_core.db.ping()` raises `DatabaseUnavailableError` when the database is unreachable (refused
+  connection, unknown host, bad credentials, dropped connection), with the driver's reason in the
+  message and the URL's password masked; `run_cli` prints it and exits 1.
+- `pw-eval run` with `parallelism` above 1: an interrupt (`KeyboardInterrupt`, `SystemExit`) or any
+  error that ends the run cancels the replays not yet started.
+- `pw_core.fetch` with a `max_bytes` at or near `sys.maxsize` no longer raises `OverflowError` on a
+  response without `Content-Length`.
+- `pw_core.fetch.images` scans a run of unterminated image refs or unclosed `<img` tags in time
+  linear in the document. Not localized: a markdown ref whose URL has more than 2048 characters
+  after its scheme or whose alt text contains `[`, and an `<img` tag with more than 2048
+  characters between `<img` and `src=`.
+
 ## v1.0.0 — 2026-11-02
 
 pw-core follows semantic versioning from this release; `CONTRIBUTING.md` defines the stable surface. The PyPI

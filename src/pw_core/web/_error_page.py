@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from html import escape as _html_escape
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.datastructures import Headers
 
 _ERROR_PAGE = """\
@@ -98,6 +98,7 @@ STATUS_MESSAGES = {
 _BODY_HEADERS = frozenset(
     {"content-type", "content-length", "content-encoding", "transfer-encoding"}
 )
+_BODILESS_STATUSES = frozenset({204, 205, 304})
 
 
 def render_error(
@@ -108,9 +109,10 @@ def render_error(
     *,
     app: FastAPI,
     headers: Mapping[str, str] | None = None,
-) -> HTMLResponse | JSONResponse:
+) -> Response:
     """Render an error as HTML or JSON based on Accept header, carrying ``headers``
-    apart from those that describe a body, since the rendered page has its own."""
+    apart from those that describe a body, since the rendered page has its own.
+    A status that forbids a body (204, 205, 304) gets the headers alone."""
     accept = request.headers.get("accept", "")
     if headers:
         headers = Headers(
@@ -120,6 +122,9 @@ def render_error(
                 if k.lower() not in _BODY_HEADERS
             ]
         )
+
+    if code in _BODILESS_STATUSES:
+        return Response(status_code=code, headers=headers)
 
     # If the project has a custom error template, use it
     if "text/html" in accept and hasattr(app.state, "templates"):

@@ -1854,3 +1854,63 @@ def test_case_variant_candidate_raises_instead_of_reporting_zero_deltas(tracking
             candidate="experiment:V5",
             agent_type="cmp_case_agent",
         )
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_during_a_parallel_run_cancels_the_queued_replays(
+    tracking_db, monkeypatch, interrupt
+):
+    """Ctrl-C or SystemExit stops the run after the replays already in flight: the queued goldens
+    are cancelled, not replayed (and paid for) on the way out of the executor."""
+    import threading
+
+    from pw_core.eval._golden import GoldenSetRepo
+    from pw_core.eval._runner import EvalRunner
+    from pw_core.llm.tracking import llm_agent_types, llm_models, llm_run_payloads, llm_runs
+
+    name = interrupt.__name__.lower()
+    golden_ids = []
+    with tracking_db.begin() as conn:
+        mid = conn.execute(llm_models.insert().values(name=f"{name}-model")).inserted_primary_key[0]
+        aid = conn.execute(
+            llm_agent_types.insert().values(slug=f"{name}_agent")
+        ).inserted_primary_key[0]
+        for i in range(40):
+            run_id = conn.execute(
+                llm_runs.insert().values(agent_type_id=aid, model_id=mid, status="success")
+            ).inserted_primary_key[0]
+            conn.execute(
+                llm_run_payloads.insert().values(
+                    llm_run_id=run_id, rendered_user=f"q{i}", parsed_output={"answer": i}
+                )
+            )
+            golden_ids.append(run_id)
+    repo = GoldenSetRepo()
+    for gid in golden_ids:
+        repo.add(gid, version=f"{name}_v1")
+
+    lock = threading.Lock()
+    started: list[int] = []
+    hold = threading.Event()  # never set: every other replay blocks until the executor shuts down
+
+    def _fake_replay(self, *, golden_id, **kwargs):
+        with lock:
+            started.append(golden_id)
+            ordinal = len(started)
+        if ordinal == 3:
+            raise interrupt
+        hold.wait(1.0)
+        return EvalResult(golden_id=golden_id, run_id=9000 + golden_id, score=1.0, passed=True)
+
+    monkeypatch.setattr(EvalRunner, "_run_single_replay", _fake_replay)
+    monkeypatch.setattr("pw_core.clients.openrouter.get_client", lambda *a, **k: object())
+    runner = EvalRunner.__new__(EvalRunner)
+    runner._cfg = EvalConfig(
+        {"agents": {f"{name}_agent": {"compare": "structured_diff", "parallelism": 4}}}
+    )
+
+    with pytest.raises(interrupt):
+        runner.run(version=f"{name}_v1", agent_type=f"{name}_agent", target={"model": "fake"})
+
+    # The four workers' first picks; the one that raised may take a fifth before the cancel lands.
+    assert len(started) <= 5, started

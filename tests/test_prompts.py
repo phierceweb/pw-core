@@ -76,6 +76,13 @@ class TestRenderBrace:
         result = render('JSON: {{"key": "{val}"}}', val="hello")
         assert result == 'JSON: {"key": "hello"}'
 
+    def test_escaped_word_is_not_a_placeholder(self):
+        assert render("Reply as {{json}} about {topic}", topic="x") == "Reply as {json} about x"
+
+    def test_placeholder_inside_escaped_braces_is_still_required(self):
+        with pytest.raises(InvalidInputError, match="undefined variables: a"):
+            render("{{{a}}}")
+
     def test_missing_variable_raises(self):
         with pytest.raises(InvalidInputError, match="undefined variables.*name"):
             render("Hello {name}")

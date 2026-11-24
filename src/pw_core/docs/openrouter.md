@@ -28,12 +28,13 @@ Set via environment variables or pass explicitly to `get_client()`:
 | `APP_URL` | `""` | Sent as `HTTP-Referer` header |
 | `OPENROUTER_PROVIDER_IGNORE` | `""` | Comma-separated providers to exclude |
 | `REQUEST_TIMEOUT` | `120` | Per-request socket timeout (seconds) |
+| `OPENROUTER_CONNECT_TIMEOUT_S` | `10` | Seconds allowed to connect, within the request timeout; `0` or less = no separate bound |
 
 Plus a constructor / `get_client()` kwarg:
 
 | Kwarg | Default | Description |
 |---|---|---|
-| `retry` | `0` | Auto-retry count for transient failures (timeout, 429, 500/502/503/504). `retry=0` raises on the first failure. `retry=1` makes up to 2 total attempts. 4xx other than 429 are caller errors and NOT retried. |
+| `retry` | `0` | Auto-retry count for transient failures (a failure to connect, a connect or pool timeout, 429, 500/502/503/504). `retry=0` raises on the first failure. `retry=1` makes up to 2 total attempts. 4xx other than 429 are caller errors and NOT retried. |
 
 ## chat()
 
@@ -134,12 +135,12 @@ except OpenRouterError as e:
 
 ## Retry on transient failure
 
-`retry=N` on the constructor / `get_client()` enables auto-retry on transient failures. Retried: `httpx.TimeoutException` and status 429, 500, 502, 503, 504. NOT retried: any other status — 4xx other than 429 (caller errors that won't get better on the next try) and other 5xx such as 501/505/507.
+`retry=N` on the constructor / `get_client()` enables auto-retry on transient failures. Retried: a failure before the request was sent (`httpx.ConnectError` — a refused connection or a DNS failure —, `httpx.ConnectTimeout`, `httpx.PoolTimeout`) and status 429, 500, 502, 503, 504. NOT retried: a read or write timeout, a connection reset or cut mid-response, or any other transport failure — the request may have been sent, so the completion may already be generated and billed, and a retry would pay for the same prompt twice — and any other status: 4xx other than 429 (caller errors that won't get better on the next try) and other 5xx such as 501/505/507.
 
 ```python
 client = get_client(retry=2)  # up to 3 total attempts
 content, usage = client.chat(messages, model="...")
-# Each retry logs warning event openrouter_retry_status / _retry_timeout
+# Each retry logs warning event openrouter_retry_status / _retry_timeout / _retry_connect
 # with attempt count, status, body head, and the delay it slept.
 ```
 
@@ -148,20 +149,20 @@ content, usage = client.chat(messages, model="...")
 Every re-attempt sleeps first — an unpaced retry budget would burn all its attempts inside a millisecond, while the rate-limit window that rejected the first call is still saturated.
 
 - **429 with a numeric `Retry-After`** — sleeps for that many seconds, clamped to 0–30. A malformed or absent header (an HTTP-date form, or a `NaN`) falls back to backoff; a negative value floors to no wait rather than reaching `time.sleep`, which rejects it.
-- **Everything else** (500/502/503/504, timeout, 429 without the header) — `0.5 s × attempt number` (0.5 s, 1.0 s, 1.5 s …) plus up to 25% jitter, so parallel workers don't re-hit the same window in lockstep.
+- **Everything else** (500/502/503/504, a connect or pool timeout, 429 without the header) — `0.5 s × attempt number` (0.5 s, 1.0 s, 1.5 s …) plus up to 25% jitter, so parallel workers don't re-hit the same window in lockstep.
 - **The final attempt never sleeps** — the error raises immediately once the budget is spent.
 
 `Retry-After` is honoured on 429 only; on 5xx it is ignored, matching [`pw_core.fetch`](fetch.md).
 
 ## Timeout handling
 
-`request_timeout` is passed straight to `httpx.post(..., timeout=...)` — it governs connect, read, write, and pool waits. A timeout raises `OpenRouterError` with the model and timeout in `context`.
+`request_timeout` caps a request's read, write and pool waits; connecting gets at most `OPENROUTER_CONNECT_TIMEOUT_S` seconds of it (the table above), so an unreachable network fails fast instead of holding a worker for the whole request timeout. A timeout raises `OpenRouterError` with the model, the timeout that fired (the connect bound for a connect timeout), the attempt count and whether the request had been sent (`sent`) in `context`.
 
 There is no separate wall-clock cap. Python threads can't be cancelled, so a sync wrapper around the call could only notify-early, not actually stop the request. If a true wall-clock deadline matters for your workload, run the call inside `asyncio.timeout(...)` against `httpx.AsyncClient`.
 
 ## Error handling
 
-Timeouts, non-200 statuses, an `error` body and a response with no `choices` raise `OpenRouterError` (a subclass of `ClientError` → `AppError`). In `chat()` a non-timeout transport failure (DNS, connection refused or reset) propagates as the underlying `httpx.HTTPError`, so catch both around a batch; `preflight()` wraps it:
+Timeouts, transport failures (a DNS failure, a refused or reset connection), non-200 statuses, an `error` body and a response with no `choices` raise `OpenRouterError` (a subclass of `ClientError` → `AppError`). A failure outside `httpx.HTTPError` (a malformed base URL's `httpx.InvalidURL`) is not wrapped. For a timeout or transport failure the context carries `attempts` and `sent`, and the `httpx` error is the `__cause__`. `sent` is `False` for a failure known to precede sending (a refused connection, a DNS failure, a connect or pool timeout) and `True` otherwise, including when it cannot be told:
 
 ```python
 from pw_core.clients.openrouter import OpenRouterError

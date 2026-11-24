@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import logging
+import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,6 +13,7 @@ import types
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DatabaseError, OperationalError
 
 from pw_core.db.connection import (
     DatabaseUnavailableError,
@@ -142,7 +145,6 @@ class TestPublicReExports:
 
 class TestGetEngine:
     def test_returns_engine(self, pw_engine):
-        # pw_engine fixture already sets up the engine
         engine = get_engine()
         assert engine is not None
 
@@ -159,7 +161,7 @@ class TestGetEngineConcurrency:
         real_create = conn_mod.create_engine
         created: list = []
         # Both threads meet here only if both got past the cache check; the
-        # timeout is what lets the serialized (fixed) path through alone.
+        # timeout is what lets the serialized path through alone.
         gate = threading.Barrier(2)
 
         def gated_create(*args, **kwargs):
@@ -313,6 +315,12 @@ class TestTransaction:
             assert result == 1
 
 
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class TestPing:
     def test_ping_executes_a_query(self, pw_engine):
         from sqlalchemy import event
@@ -328,6 +336,113 @@ class TestPing:
         finally:
             event.remove(pw_engine, "before_cursor_execute", _spy)
         assert any("SELECT 1" in s for s in seen)
+
+    @pytest.fixture
+    def no_cached_engine(self):
+        reset_engine()
+        yield
+        reset_engine()
+
+    def test_reachable_database_passes(self, no_cached_engine, tmp_path):
+        ping(f"sqlite:///{tmp_path / 'up.db'}")
+
+    def test_unopenable_database_is_unavailable(self, no_cached_engine, tmp_path):
+        # The path is a directory, so sqlite3 cannot open it as the database file.
+        with pytest.raises(DatabaseUnavailableError, match="unable to open database file") as exc:
+            ping(f"sqlite:///{tmp_path}")
+        assert isinstance(exc.value.__cause__, OperationalError)
+
+    def test_run_cli_prints_the_error_and_exits_1(self, no_cached_engine, tmp_path, capsys):
+        pytest.importorskip("typer")
+        from pw_core.cli import create_cli, run_cli
+
+        app = create_cli("test")
+
+        @app.command()
+        def check() -> None:
+            ping(f"sqlite:///{tmp_path}")
+
+        with pytest.raises(SystemExit) as exc:
+            run_cli(app, args=["check"])
+        captured = capsys.readouterr()
+        printed = " ".join((captured.out + captured.err).split())
+        assert exc.value.code == 1
+        assert "unable to open database file" in printed
+
+    def test_refused_server_is_unavailable(self, no_cached_engine):
+        pytest.importorskip("pymysql")
+        with pytest.raises(DatabaseUnavailableError, match="Can't connect to MySQL server") as exc:
+            ping(f"mysql+pymysql://demo:demo@127.0.0.1:{_closed_port()}/nope")
+        assert isinstance(exc.value.__cause__, OperationalError)
+
+    def test_failure_on_the_probe_query_is_unavailable(self, no_cached_engine, tmp_path):
+        from sqlalchemy import event
+
+        engine = get_engine(f"sqlite:///{tmp_path / 'up.db'}")
+
+        # Where a pooled connection to a since-stopped server fails: after checkout.
+        @event.listens_for(engine, "do_execute")
+        def _fail(cursor, statement, parameters, context):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with pytest.raises(DatabaseUnavailableError, match="disk I/O error") as exc:
+            ping()
+        assert isinstance(exc.value.__cause__, OperationalError)
+
+    def test_password_is_masked_in_the_message(self, monkeypatch):
+        import pw_core.db.connection as conn_mod
+        from sqlalchemy.engine import make_url
+
+        class _RejectingEngine:
+            url = make_url("postgresql://demo:s3cret-pw@db.invalid/app")
+
+            def connect(self):
+                raise OperationalError("SELECT 1", {}, Exception('password "s3cret-pw" rejected'))
+
+        monkeypatch.setattr(conn_mod, "get_engine", lambda url=None: _RejectingEngine())
+        with pytest.raises(DatabaseUnavailableError, match='password "\\*\\*\\*" rejected') as exc:
+            ping()
+        assert "s3cret-pw" not in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("password", "driver_text", "shown"),
+        [
+            (
+                "o",
+                "Access denied for user 'bob'@'localhost' (using password: YES)",
+                "Access denied for user 'bob'@'localhost' (using password: YES)",
+            ),
+            ("o", 'password "o" rejected', 'password "***" rejected'),
+            (
+                "pw",
+                "dsn user:pw@db.invalid refused; pwned, xpw",
+                "dsn user:***@db.invalid refused; pwned, xpw",
+            ),
+            ("a.b", "auth a.b failed for aXb", "auth *** failed for aXb"),
+        ],
+    )
+    def test_a_short_password_is_masked_only_where_it_stands_alone(
+        self, monkeypatch, password, driver_text, shown
+    ):
+        import pw_core.db.connection as conn_mod
+        from sqlalchemy.engine import URL
+
+        class _RejectingEngine:
+            url = URL.create("postgresql", "demo", password, "db.invalid", database="app")
+
+            def connect(self):
+                raise OperationalError("SELECT 1", {}, Exception(driver_text))
+
+        monkeypatch.setattr(conn_mod, "get_engine", lambda url=None: _RejectingEngine())
+        with pytest.raises(DatabaseUnavailableError) as exc:
+            ping()
+        assert str(exc.value) == f"cannot connect to the database: {shown}"
+
+    def test_non_operational_errors_propagate_unchanged(self, no_cached_engine, tmp_path):
+        not_a_db = tmp_path / "notes.txt"
+        not_a_db.write_text("x" * 4096)
+        with pytest.raises(DatabaseError, match="file is not a database"):
+            ping(f"sqlite:///{not_a_db}")
 
 
 def _engine_kwargs(monkeypatch, url: str) -> dict:

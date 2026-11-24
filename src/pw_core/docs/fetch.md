@@ -12,6 +12,7 @@ Polite, SSRF-guarded HTTP fetching over stdlib `urllib` — no extra required, s
 - [Safety: SSRF guard and redirects](#safety-ssrf-guard-and-redirects)
 - [Conditional GETs](#conditional-gets)
 - [Form POST](#form-post)
+- [encode_host](#encode_host)
 - [browser_headers](#browser_headers)
 - [Relationship to other helpers](#relationship-to-other-helpers)
 
@@ -105,6 +106,18 @@ html = body.text()
 ```
 
 It **never follows a redirect**: a 3xx raises its `HTTPError`, because following would re-send the form wherever `Location` points or quietly turn it into a GET. Everything else is the GET policy — user agent, headers, throttle, `max_bytes`, the SSRF guard on the URL, and the [retry contract](#retry-contract), so a 5xx re-sends the form. Post to an endpoint that is not idempotent from a `Fetcher(retries=0)`, or with the module-level `post_form(url, fields, retries=0)`.
+
+## encode_host
+
+`encode_host(host)` returns a host IDNA-encoded and lowercased, by the rule `Fetcher` applies to every URL and redirect hop ([Safety](#safety-ssrf-guard-and-redirects)). Use it when your own code builds or compares URLs that a `Fetcher` will later send, so both agree on the host:
+
+```python
+from pw_core.fetch import encode_host
+
+encode_host("bücher.example")  # "xn--bcher-kva.example"
+```
+
+It takes the host alone — no scheme, userinfo, port or brackets — and raises `InvalidInputError` for a host that cannot be encoded, is not a DNS name once encoded, or that a browser might send elsewhere (the cases listed under Safety).
 
 ## browser_headers
 

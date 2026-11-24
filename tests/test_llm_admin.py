@@ -176,6 +176,27 @@ def test_run_detail_renders(admin_db):
     assert "Sampling" in r.text
 
 
+def test_run_detail_shows_a_dash_for_unset_sampling_fields(admin_db):
+    seeded = _seed()
+    r = _make_client(admin_db).get(f"/admin/llm/run/{seeded['runs'][0]}")
+    for field in ("temperature", "top_p", "max_tokens", "seed"):
+        assert f"<th>{field}</th><td>—</td>" in r.text, field
+    assert "<td>None</td>" not in r.text
+
+
+def test_run_detail_shows_a_zero_sampling_value(admin_db):
+    run_id = LlmRunRepo().record(
+        agent_type="drafter",
+        model="claude-opus-4-7",
+        usage={"cost_usd": 0.0, "prompt_tokens": 1, "completion_tokens": 1, "duration_ms": 1},
+        status="success",
+        sampling={"temperature": 0.0, "seed": 0},
+    )
+    r = _make_client(admin_db).get(f"/admin/llm/run/{run_id}")
+    assert "<th>temperature</th><td>0.0</td>" in r.text
+    assert "<th>seed</th><td>0</td>" in r.text
+
+
 def test_run_detail_404_when_missing(admin_db):
     client = _make_client(admin_db)
     r = client.get("/admin/llm/run/99999")

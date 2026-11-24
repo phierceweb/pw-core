@@ -161,14 +161,15 @@ def make_jobs_router(
     @router.post("/api/{job_id}/cancel", name="jobs_admin_cancel_job")
     def cancel_job(job_id: int, body: _CancelBody | None = None):
         reason = (body.reason if body else None) or "canceled from web"
+        repo = JobRepo()
+        if repo.get(job_id) is None:
+            raise HTTPException(404, f"job {job_id} not found")
         if terminate_hook is not None:
             terminate_hook(job_id)
-        repo = JobRepo()
         try:
             repo.cancel(job_id, reason=reason)
         except PreconditionError as exc:
-            # Already terminal (or unknown) — 409 tells the UI to refresh,
-            # not retry.
+            # Already terminal — 409 tells the UI to refresh, not retry.
             raise HTTPException(409, str(exc)) from exc
         bundle = repo.get_with_steps(job_id)
         if bundle is None:

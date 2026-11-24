@@ -63,7 +63,7 @@ def load_prompts(path: str | Path) -> dict[str, Any]:
         raise ConfigurationError(f"Failed to parse prompt file {p}: {e}") from e
 
 
-# Matches {name} but not {{ or }}
+# {name}; _render_brace drops the {{ and }} escapes before matching.
 _BRACE_PLACEHOLDER = re.compile(r"\{(\w+)\}")
 # Matches @@NAME@@
 _TOKEN_PLACEHOLDER = re.compile(r"@@(\w+)@@")
@@ -106,7 +106,8 @@ def render(template: str, *, style: str = "brace", **variables: Any) -> str:
 
 def _render_brace(template: str, variables: dict[str, Any]) -> str:
     """Render using {variable} syntax via str.format_map."""
-    required = set(_BRACE_PLACEHOLDER.findall(template))
+    unescaped = template.replace("{{", "").replace("}}", "")
+    required = set(_BRACE_PLACEHOLDER.findall(unescaped))
     missing = required - set(variables.keys())
     if missing:
         raise InvalidInputError(

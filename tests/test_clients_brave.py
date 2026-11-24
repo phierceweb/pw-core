@@ -317,3 +317,43 @@ class TestGetClientSingleton:
         monkeypatch.setenv("BRAVE_API_KEY", "k")
         monkeypatch.setenv("BRAVE_REQUEST_TIMEOUT", "99")
         assert get_client(request_timeout=0).request_timeout == 0
+
+
+class TestTimeouts:
+    """Connecting is bounded apart from the request timeout."""
+
+    def _timeout_sent(self, client):
+        ok = _mock_response(status_code=200, json_data={"web": {"results": []}})
+        with patch("httpx.get", return_value=ok) as mock_get:
+            client.search("q")
+        return mock_get.call_args.kwargs["timeout"]
+
+    def test_connect_is_bounded_within_the_request_timeout(self, monkeypatch):
+        monkeypatch.delenv("BRAVE_CONNECT_TIMEOUT_S", raising=False)
+        timeout = self._timeout_sent(BraveSearchClient(api_key="k", request_timeout=30))
+        assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (10, 30, 30, 30)
+
+    @pytest.mark.parametrize(
+        ("exc_type", "seconds"),
+        [("ConnectTimeout", 10), ("ReadTimeout", 30), ("WriteTimeout", 30), ("PoolTimeout", 30)],
+    )
+    def test_a_timeout_reports_the_bound_that_fired(self, monkeypatch, exc_type, seconds):
+        import httpx
+
+        monkeypatch.delenv("BRAVE_CONNECT_TIMEOUT_S", raising=False)
+        client = BraveSearchClient(api_key="k", request_timeout=30)
+        with patch("httpx.get", side_effect=getattr(httpx, exc_type)("x")):
+            with pytest.raises(BraveSearchError, match=rf"timed out after {seconds}s") as exc:
+                client.search("q")
+        assert exc.value.context["timeout"] == seconds
+
+    def test_connect_bound_never_exceeds_the_request_timeout(self, monkeypatch):
+        monkeypatch.delenv("BRAVE_CONNECT_TIMEOUT_S", raising=False)
+        timeout = self._timeout_sent(BraveSearchClient(api_key="k", request_timeout=5))
+        assert timeout.connect == 5
+
+    def test_connect_bound_comes_from_env_and_zero_turns_it_off(self, monkeypatch):
+        monkeypatch.setenv("BRAVE_CONNECT_TIMEOUT_S", "3")
+        assert self._timeout_sent(BraveSearchClient(api_key="k", request_timeout=30)).connect == 3
+        monkeypatch.setenv("BRAVE_CONNECT_TIMEOUT_S", "0")
+        assert self._timeout_sent(BraveSearchClient(api_key="k", request_timeout=30)).connect == 30

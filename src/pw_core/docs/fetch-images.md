@@ -33,7 +33,7 @@ while localize_file(doc_path, doc_path.parent / "images"):
 
 ## What gets localized
 
-- Markdown image refs `![alt](https://…)`, with or without a title (`![alt](https://… "title")`), and HTML `<img src="https://…">` in any letter case. A ref whose host or port cannot be read (`https://[x/b.png`, `https://example.com:99999/b.png`) is skipped and stays as written.
+- Markdown image refs `![alt](https://…)`, with or without a title (`![alt](https://… "title")`), and HTML `<img src="https://…">` in any letter case. A ref whose host or port cannot be read (`https://[x/b.png`, `https://example.com:99999/b.png`) is skipped and stays as written. Not matched, so also left as written: a markdown ref whose URL has more than 2048 characters after its scheme or whose alt text contains `[`, and an `<img>` tag with more than 2048 characters between `<img` and `src=` (a long inline `data:` placeholder before `src` is the usual case); those bounds keep the scan linear in the document.
 - **Relative refs** (`../assets/figure.png`) only when `base_url` is given — they resolve via `urljoin`. Without `base_url` they are left for the browser.
 - Refs already under `images/`, absolute filesystem paths, and `data:` URIs are never touched.
 - A ref with a **non-image extension** is skipped; an image extension or **no extension at all** qualifies (opaque CDN URLs) — extensionless downloads get their extension sniffed from magic bytes (`sniff_image_ext`; png/jpg/gif/webp/svg/avif/heic/bmp/tiff/ico/jxl).
