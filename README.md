@@ -1,10 +1,14 @@
-# pw-core
+# <img src="https://raw.githubusercontent.com/phierceweb/pw-core/main/.github/images/icon.png" alt="" width="32" height="32" align="absmiddle"> pw-core
 
 [![PyPI](https://img.shields.io/pypi/v/pw-core)](https://pypi.org/project/pw-core/) · [Project page](https://phierceweb.com/projects/pw-core/)
 
 Formerly published as pf-core (0.2.3–0.26.0); renamed at 0.27.0. The old PyPI releases remain but receive no updates.
 
 A Python foundation for building LLM applications whose prompts and spend you can see: every prompt lives in versioned configuration, and every call is recorded — prompt version, model, provider, response, tokens, cost — and replayable, in your choice of SQLite, MySQL, or Postgres. The base install is dependency-light (structured logging, an exception hierarchy, config-from-env, a service/repo architecture); opt-in extras add the LLM clients, output validation, cost tracking and budgets, an eval harness, and a FastAPI + SQLAlchemy app framework. Capabilities compose orthogonally — the foundation alone, the LLM layer without a database, or the web layer without LLMs.
+
+![pw-core's Cost by Agent page for one day: fifteen agents with their runs, total cost and average cost per run, the costliest first.](https://raw.githubusercontent.com/phierceweb/pw-core/main/.github/images/cost-by-agent.png)
+
+<sub>One day of a real pipeline on pw-core's own Cost by Agent page: which step spent the money, and in how many calls. Each step's name is replaced by its role; the counts and costs are as recorded.</sub>
 
 ## Why pw-core
 
