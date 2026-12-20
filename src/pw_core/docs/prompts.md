@@ -216,13 +216,44 @@ prompt_id = resolve_prompt_id(
 
 ### Policy: what happens when content changes mid-version
 
-`resolve_prompt_id(on_change=...)` controls behavior when the row already exists but `content` differs from the stored text:
+`resolve_prompt_id(on_change=...)` controls what `version` means when the row at that version holds other text:
 
-| Policy | Behavior | When to use |
-|--------|----------|-------------|
-| `"keep_first"` (default) | Silently reuse the first-seen text. | You manage versions deliberately; bump the YAML version when text changes. |
-| `"update_unused"` | If no `llm_runs` references the prompt, update in place. If any run does, INSERT a new row at `MAX(version)+1`. | You want automatic version tracking from text edits. |
-| `"error"` | Raise `ValueError`. | CI safety net — catches "edited prompt but forgot to bump version." |
+| Policy | What the YAML version is | When the row at that version holds other text | When to use |
+|--------|--------------------------|-----------------------------------------------|-------------|
+| `"keep_first"` (default) | The row's identity. | Return that row; the new text is not stored. | You manage versions deliberately; bump the YAML version when text changes. |
+| `"update_unused"` | The label to use if the text is new and the label is free. | Return the row that already holds the text. Text no row holds replaces the text in place when no `llm_runs` row references the prompt, and otherwise goes in at `MAX(version)+1`. | You want automatic version tracking from text edits. |
+| `"error"` | An assertion that this version holds this text. | Raise `ValueError`, naming the version that already holds the text or the next free one. | CI safety net — catches "edited prompt but forgot to bump version." |
+
+Under `update_unused` a text is registered once per `(agent, part)`:
+
+- When the row at the YAML's `version` does not hold the text and other rows do, the one with the **lowest version** is returned.
+- Bumping the YAML version without changing the text adds no row. `keep_first` and `error` do add one, labelled with the new version.
+- A YAML version below the table's highest is normal and is not logged.
+
+Texts are compared exactly: case, accents and trailing whitespace all count, on every database.
+
+Concurrent callers registering the same text get the same id. Several processes racing on the same new text under `update_unused` can leave an extra row; `merge_duplicate_prompts` removes it.
+
+### Merging duplicate rows
+
+`merge_duplicate_prompts()` leaves one `llm_prompts` row per `(agent, part, text)`. It keeps the lowest version, repoints `llm_runs.system_prompt_id` and `user_prompt_id` to it, and deletes the rest in one transaction. It is optional: `update_unused` adds no rows for a registered text, merged or not.
+
+```python
+from pw_core.llm.tracking import merge_duplicate_prompts
+
+for group in merge_duplicate_prompts(dry_run=True):  # the same report, nothing written
+    print(group)
+# {'agent_type': 'summarizer', 'part': 'system', 'kept_version': 2, 'kept_id': 7,
+#  'removed_rows': 41, 'repointed_runs': 96}
+
+merge_duplicate_prompts()
+```
+
+- It merges **every** pair of rows with identical text, including a row a version bump made on purpose. Under `keep_first` or `error` the next call at a removed version adds its row back, so merge only where `update_unused` is the policy.
+- Remaining versions keep their numbers; gaps are left.
+- Run it while nothing is recording. A call that resolved its prompt id before the merge and records its run afterwards can reference a deleted row.
+- Inside an Alembic data migration, pass the migration's connection: `merge_duplicate_prompts(conn=op.get_bind())`. The migration owns the transaction: let an error from the merge propagate so it rolls back.
+- If your own table has a foreign key to `llm_prompts`, repoint that column first. Otherwise the delete fails with `IntegrityError` and the transaction rolls back.
 
 ### Parameters
 
@@ -252,11 +283,20 @@ Returns `(rendered_text, version)`.
 |-----------|------|-------------|
 | `agent_type_id` | `int` | Resolved via `resolve_agent_type_id(slug)` |
 | `part` | `str` | `"system"`, `"user"`, or `"full"` |
-| `version` | `int` | ≥ 1 — caller-authored cohort label |
+| `version` | `int` | ≥ 1 — caller-authored cohort label; what it means depends on `on_change` |
 | `content` | `str` | Prompt text to register |
-| `on_change` | `str` | `"keep_first"` \| `"update_unused"` \| `"error"` |
+| `on_change` | `str` | `"keep_first"` \| `"update_unused"` \| `"error"` — see [the policies](#policy-what-happens-when-content-changes-mid-version) |
 
-Returns the `llm_prompts.id`, or `None` when `content` is empty.
+Returns the `llm_prompts.id`, or `None` when `content` is empty. It also returns `None`, with a `prompt_id_unresolved` warning logged, when the row could not be registered after three attempts.
+
+#### `merge_duplicate_prompts(*, dry_run=False, conn=None)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `dry_run` | `bool` | Return the report without writing |
+| `conn` | `Connection \| None` | Run inside this connection's transaction instead of opening one |
+
+Returns one dict per merged group: `agent_type`, `part`, `kept_version`, `kept_id`, `removed_rows`, `repointed_runs`.
 
 ## Migrating a project
 

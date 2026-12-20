@@ -135,7 +135,11 @@ except OpenRouterError as e:
 
 ## Retry on transient failure
 
-`retry=N` on the constructor / `get_client()` enables auto-retry on transient failures. Retried: a failure before the request was sent (`httpx.ConnectError` — a refused connection or a DNS failure —, `httpx.ConnectTimeout`, `httpx.PoolTimeout`) and status 429, 500, 502, 503, 504. NOT retried: a read or write timeout, a connection reset or cut mid-response, or any other transport failure — the request may have been sent, so the completion may already be generated and billed, and a retry would pay for the same prompt twice — and any other status: 4xx other than 429 (caller errors that won't get better on the next try) and other 5xx such as 501/505/507.
+`retry=N` on the constructor / `get_client()` enables auto-retry on transient failures. Retried: a failure to connect (`httpx.ConnectError` — a refused connection or a DNS failure —, `httpx.ConnectTimeout`, `httpx.PoolTimeout`) and status 429, 500, 502, 503, 504. NOT retried:
+
+- A read or write timeout, or a connection reset or cut mid-response. The request may have been sent, so the completion may already be generated and billed, and a retry would pay for the same prompt twice.
+- Any other failure to send, such as a malformed URL or a proxy's refusal.
+- Any other status: 4xx other than 429 (caller errors that won't get better on the next try) and other 5xx such as 501/505/507.
 
 ```python
 client = get_client(retry=2)  # up to 3 total attempts
@@ -162,7 +166,13 @@ There is no separate wall-clock cap. Python threads can't be cancelled, so a syn
 
 ## Error handling
 
-Timeouts, transport failures (a DNS failure, a refused or reset connection), non-200 statuses, an `error` body and a response with no `choices` raise `OpenRouterError` (a subclass of `ClientError` → `AppError`). A failure outside `httpx.HTTPError` (a malformed base URL's `httpx.InvalidURL`) is not wrapped. For a timeout or transport failure the context carries `attempts` and `sent`, and the `httpx` error is the `__cause__`. `sent` is `False` for a failure known to precede sending (a refused connection, a DNS failure, a connect or pool timeout) and `True` otherwise, including when it cannot be told:
+These raise `OpenRouterError` (a subclass of `ClientError` → `AppError`):
+
+- A timeout or transport failure, such as a DNS failure or a refused or reset connection.
+- A request that cannot be built or sent: a malformed base URL, a proxy's refusal, an API key that cannot go in a header, a `NaN` in the body, an unreadable CA file.
+- A non-200 status, a 200 whose body is not JSON, an `error` body, and a response with no `choices`.
+
+For the first two, and a body that is not JSON, the context carries `attempts` and `sent`, and the original error is the `__cause__`. `sent` is `False` for a failure known to precede sending and `True` otherwise, including when it cannot be told:
 
 ```python
 from pw_core.clients.openrouter import OpenRouterError
@@ -173,6 +183,10 @@ except OpenRouterError as e:
     # e.context has {"model": "...", "status_code": 429, ...}
     log_exception(e)
 ```
+
+`chat()` and `preflight()` refuse an API key that cannot go in a header, such as one with a trailing newline or a non-ASCII character, before connecting. The error says what is wrong with the key and does not quote it.
+
+A failed call leaves the API key out of the traceback's locals, for a log that prints them: the `httpx` frames that held the key have theirs cleared.
 
 ## Multiple clients
 

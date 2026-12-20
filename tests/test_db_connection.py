@@ -12,9 +12,10 @@ import threading
 import types
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import DatabaseError, OperationalError
 
+import pw_core.db.connection as conn_mod
 from pw_core.db.connection import (
     DatabaseUnavailableError,
     _install_mysqldb_shim,
@@ -26,6 +27,7 @@ from pw_core.db.connection import (
     reset_engine,
     transaction,
 )
+from pw_core.testing import _server_db
 from pw_foundation.exceptions import ConfigurationError
 
 
@@ -557,3 +559,94 @@ class TestConnectTimeout:
         pymysql = pytest.importorskip("pymysql")
         sig = inspect.signature(pymysql.connections.Connection.__init__)
         assert sig.parameters["connect_timeout"].default == 10
+
+
+class TestPostgresUtcPin:
+    """The session's UTC pin holds whatever the connection's first transaction does."""
+
+    @pytest.fixture
+    def tokyo(self, monkeypatch):
+        """``get_engine`` on a Postgres URL whose sessions start in Asia/Tokyo."""
+        configured = _server_db.configured_url()
+        if _server_db.backend_dialect(configured) != "postgresql":
+            pytest.skip("needs PW_TEST_DATABASE_URL to name a Postgres server")
+        url = make_url(configured).update_query_dict({"options": "-c timezone=Asia/Tokyo"})
+        bare = create_engine(url)
+        try:
+            with bare.connect() as conn:
+                assert conn.execute(text("SHOW timezone")).scalar() == "Asia/Tokyo"
+        finally:
+            bare.dispose()
+        monkeypatch.setattr(conn_mod, "_engine", None)
+        engine = get_engine(url.render_as_string(hide_password=False))
+        yield engine
+        engine.dispose()
+
+    @staticmethod
+    def _zone() -> str:
+        with transaction() as conn:
+            return conn.execute(text("SHOW timezone")).scalar()
+
+    def test_after_ping(self, tokyo):
+        ping()
+        assert self._zone() == "UTC"
+
+    def test_after_a_first_transaction_that_raises(self, tokyo):
+        with pytest.raises(RuntimeError), transaction():
+            raise RuntimeError
+        assert self._zone() == "UTC"
+
+    def test_after_a_first_transaction_that_commits(self, tokyo):
+        with transaction() as conn:
+            conn.execute(text("SELECT 1"))
+        assert self._zone() == "UTC"
+
+    def test_on_each_connection_the_pool_opens(self, tokyo):
+        with tokyo.connect() as first, tokyo.connect() as second:
+            for conn in (first, second):
+                conn.execute(text("SELECT 1"))
+                conn.rollback()
+                assert conn.execute(text("SHOW timezone")).scalar() == "UTC"
+
+
+REDACTIONS = {
+    "sqlite:///data/app.sqlite": "sqlite:///data/app.sqlite",
+    "sqlite://": "sqlite://",
+    "mysql://127.0.0.1/db": "mysql://127.0.0.1/db",
+    "postgresql+psycopg:///db?host=/tmp": "postgresql+psycopg:///db?host=/tmp",
+    "mysql://user@127.0.0.1/db": "mysql://***@127.0.0.1/db",
+    "mysql://user:secret@127.0.0.1/db": "mysql://***@127.0.0.1/db",
+    "mysql://:secret@127.0.0.1/db": "mysql://***@127.0.0.1/db",
+    "mysql://user:pa/ss@127.0.0.1/db": "mysql://***@127.0.0.1/db",
+    "mysql://user:p@ss@127.0.0.1/db": "mysql://***@127.0.0.1/db",
+    "postgresql+psycopg://user:a/b@h:5432/db?sslmode=require&connect_timeout=3": (
+        "postgresql+psycopg://***@h:5432/db?connect_timeout=3&sslmode=require"
+    ),
+    "postgresql+psycopg://user:secret@/db?host=/tmp": "postgresql+psycopg://***@/db?host=%2Ftmp",
+    "mysql+pymysql://user:secret@[::1]:3306/db": "mysql+pymysql://***@[::1]:3306/db",
+    "mysql://user:p@ss@[::1]:3306/db": "<unparsable database URL>",
+    "not a url": "<unparsable database URL>",
+}
+
+
+@pytest.mark.parametrize("url", REDACTIONS)
+def test_redact_url(url):
+    assert conn_mod._redact_url(url) == REDACTIONS[url]
+
+
+def test_redact_url_keeps_a_database_name_with_an_at_sign():
+    assert conn_mod._redact_url("mysql://user:secret@h/d@b") in {
+        "mysql://***@h/d@b",
+        "mysql://***@h/d%40b",
+    }
+
+
+@pytest.mark.parametrize("scheme", ["mysql", "mysql+pymysql", "postgresql+psycopg"])
+@pytest.mark.parametrize("cut", ["/", "@", ":", "?", "#", "&", "=", "%40", "%2F", " "])
+@pytest.mark.parametrize("host", ["127.0.0.1", "h:5432", "[::1]:3306", ""])
+@pytest.mark.parametrize("tail", ["/db", "/db?sslmode=require", "/db?host=/tmp", ""])
+def test_redact_url_keeps_no_part_of_the_credentials(scheme, cut, host, tail):
+    # SQLAlchemy reads a raw "/" in a username as the end of the host: no credentials, shown as given.
+    user = "USRa" if cut == "/" else f"USRa{cut}USRb"
+    shown = conn_mod._redact_url(f"{scheme}://{user}:PWa{cut}PWb@{host}{tail}")
+    assert not [part for part in ("USRa", "USRb", "PWa", "PWb") if part in shown], shown

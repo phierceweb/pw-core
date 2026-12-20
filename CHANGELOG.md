@@ -2,6 +2,58 @@
 
 Notable changes to pw-core, newest first.
 
+## v1.2.0 — 2026-12-19
+
+### Added
+- `pw_core.llm.tracking.merge_duplicate_prompts(*, dry_run=False, conn=None)`: leaves one `llm_prompts`
+  row per `(agent type, part, text)`, the lowest version, and repoints the runs that cite the others.
+- `make_jobs_router(describe_step=...)`: a readable label, and optionally a link, for each step on the
+  job page.
+- The jobs admin pages can sit inside an app's own layout: a `jobs_list.html` / `job_detail.html` passed
+  through `templates=` includes `pw_jobs/list_body.html` / `pw_jobs/detail_body.html`. pw-core's job
+  templates are a loader fallback on that environment, so either file may be left out.
+- `?partial=1` on the jobs admin list and detail routes returns the page's live region as HTML.
+
+### Changed
+- Requires pw-foundation 1.1, whose console tracebacks leave out each frame's local variables;
+  `LOG_TRACEBACK_LOCALS=1` shows them.
+- `resolve_prompt_id(on_change="error")` names the version that already holds the text, or the next
+  free version, in its `ValueError`.
+- The jobs admin pages show times in the viewer's time zone, with the UTC value in the tooltip.
+- The jobs admin list updates in place while a job on it is pending or running.
+- The repository's GitHub workflows reference each external action by commit SHA.
+
+### Fixed
+- `resolve_prompt_id(on_change="update_unused")` registers a text once per `(agent type, part)`: a call
+  whose text is registered at another version returns the lowest-version row that holds it, and no
+  longer adds a row per call when `version` lags the table.
+- `resolve_prompt_id` returns the id, not `None`, to a caller that loses the insert race on MySQL.
+- OpenRouter `chat()` raises `OpenRouterError` for a malformed base URL, a non-ASCII app name, a `NaN`
+  in the body, an unreadable CA file and a 200 whose body is not JSON. It let the underlying
+  `httpx.InvalidURL`, `ValueError` or `OSError` out; that error is now the `__cause__`.
+- OpenRouter `chat()` reports `sent: False` for a proxy's refusal, an unsupported URL scheme and an
+  illegal header value, which fail before the request is sent.
+- The OpenRouter, Brave and Anthropic clients refuse an API key that cannot go in a header before
+  connecting, with their own error class and a message that does not quote the key. The key was in the
+  error, its `__cause__` or the log. Brave `search()` let a `UnicodeEncodeError` out for a non-ASCII key.
+- A failed OpenRouter, Brave or Anthropic call, or an Anthropic client that cannot be built, no longer
+  leaves the API key in the locals of the traceback, which a log can print.
+- Postgres sessions stay pinned to UTC after a rollback, such as the one that ends `ping()` or a first
+  `transaction()` that raises.
+- The `get_engine_url_ignored` warning hides the username and password that SQLAlchemy's URL parser finds,
+  and logs a URL the parser rejects as `<unparsable database URL>`.
+- `read_only_transaction()` raises `DataError` instead of switching the session when the database's
+  answer about its read-only state is neither on nor off, or when the connection is detached.
+- The jobs admin job page shows why a job failed when `jobs.error` is empty: the exception class, the
+  failed steps, or that no reason was recorded. Each failed step's error is in the step table, and a
+  failed, partial or canceled row on the list carries the first line of its error.
+  A step that passed on a retry is not counted, and a succeeded job shows no failure.
+- The steps and events on the job page update while the job runs, not only when it ends.
+- The default jobs admin pages fit a phone.
+- Two jobs admin routers sharing one `Jinja2Templates` each link to their own prefix.
+- `pw_core.fetch.images` with `reuse_existing=True`: an image whose local name is longer than the disk
+  allows keeps its remote ref and counts as failed, instead of raising `OSError`.
+
 ## v1.1.0 — 2026-12-06
 
 ### Added

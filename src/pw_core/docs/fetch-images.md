@@ -61,7 +61,7 @@ With `reuse_existing=False`, existing files are never probed; new names take `-2
 
 ## Failure containment
 
-A per-URL failure — HTTP error, network error, SSRF block, size-cap `ClientError`, corrupt or truncated body, non-image response body, disk error — counts in `failed`, logs a warning, **keeps the remote ref** (it still resolves in a browser), and the loop continues. `localize_images` never raises for an individual URL's failure of those kinds — an injected `fetcher=` that raises anything else propagates — and otherwise raises only for programmer errors (bad arguments, missing parent directories).
+A per-URL failure — HTTP error, network error, SSRF block, size-cap `ClientError`, corrupt or truncated body, non-image response body, disk error, a local name longer than the disk allows — counts in `failed`, logs a warning, **keeps the remote ref** (it still resolves in a browser), and the loop continues. `localize_images` never raises for an individual URL's failure of those kinds — an injected `fetcher=` that raises anything else propagates — and otherwise raises only for programmer errors (bad arguments, missing parent directories).
 
 ## Injection seams
 

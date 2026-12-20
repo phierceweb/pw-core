@@ -13,8 +13,8 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[full,otel,articles,anthropic,image-phash,dev]"
@@ -22,6 +22,20 @@ jobs:
       # Typecheck needs the full closure above; config in [tool.mypy].
       - run: python -m mypy
         if: matrix.python-version == '3.12'
+
+  # The same suite on the lowest version pyproject.toml allows of each direct dependency
+  # (what those pull in stays newest); every other job resolves the newest of all.
+  lowest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - run: pip install uv
+      - run: uv venv --python 3.12
+      - run: uv pip install --resolution lowest-direct -e ".[full,otel,articles,anthropic,image-phash,dev]"
+      - run: .venv/bin/python -m pytest tests/ -q
 
   # The same suite against real servers: pw_engine gives each test its own
   # schema (Postgres) or database (MySQL) under PW_TEST_DATABASE_URL.
@@ -41,8 +55,8 @@ jobs:
     env:
       PW_TEST_DATABASE_URL: postgresql+psycopg://pf:pf@127.0.0.1:5432/pftest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - run: pip install -e ".[full,otel,articles,anthropic,image-phash,dev,postgres]"
@@ -64,8 +78,8 @@ jobs:
       PW_TEST_DATABASE_URL: mysql+pymysql://root:pf@127.0.0.1:3306/pftest
       PW_CORE_TEST_MYSQL_URL: mysql+pymysql://root:pf@127.0.0.1:3306/pftest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - run: pip install -e ".[full,otel,articles,anthropic,image-phash,dev,mysql]"
@@ -76,8 +90,8 @@ jobs:
   bare:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - run: pip install -e .

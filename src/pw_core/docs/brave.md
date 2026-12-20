@@ -121,6 +121,9 @@ Every failure raises `BraveSearchError` (subclass of `pw_foundation.exceptions.C
 - HTTP 429 → "rate-limited"
 - Other non-2xx → wrapped with status code
 - Non-JSON response body
+- An API key that cannot go in a header, such as one with a trailing newline or a non-ASCII character: refused before connecting, in an error that does not quote it
+
+A failed call leaves the API key out of the traceback's locals, for a log that prints them: the `httpx` frames that held the key have theirs cleared.
 
 Callers should catch and treat as a hard failure — the client doesn't retry automatically. If you need retries (transient 5xx, network flakes), wrap with `tenacity` at the call site:
 

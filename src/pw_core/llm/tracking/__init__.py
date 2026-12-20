@@ -31,8 +31,8 @@ Public surface::
         # Decorator
         track_run,
 
-        # Retention
-        purge_old_payloads,
+        # Retention and cleanup
+        purge_old_payloads, merge_duplicate_prompts,
     )
 
 See ``docs/llm-tracking.md`` for the implementation reference.
@@ -74,6 +74,7 @@ from pw_core.llm.tracking._resolvers import (  # noqa: F401
     resolve_prompt_id,
 )
 from pw_core.llm.tracking.decorator import track_run  # noqa: F401
+from pw_core.llm.tracking.prompt_merge import merge_duplicate_prompts  # noqa: F401
 from pw_core.llm.tracking.purge import purge_old_payloads  # noqa: F401
 from pw_core.llm.tracking.repo import LlmRunRepo, compute_input_hash  # noqa: F401
 from pw_core.llm.tracking.stats import LlmRunStatsRepo  # noqa: F401
@@ -117,6 +118,7 @@ __all__ = [
     "LlmRunValidationRepo",
     # Decorator
     "track_run",
-    # Retention
+    # Retention and cleanup
+    "merge_duplicate_prompts",
     "purge_old_payloads",
 ]

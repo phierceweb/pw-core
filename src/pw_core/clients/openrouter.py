@@ -34,6 +34,8 @@ except ImportError as e:  # pragma: no cover - exercised by bare-install CI
 
 from pw_foundation.exceptions import ClientError
 from pw_foundation.log import get_logger
+from pw_core.clients._auth_header import send_with_key
+from pw_core.clients._httpx_sent import POST_ERRORS, was_sent
 from pw_core.clients._httpx_timeout import fired_after, httpx_timeout
 from pw_core.pricing import estimate_cost
 
@@ -51,8 +53,8 @@ DEFAULT_PREFLIGHT_TIMEOUT_SECONDS = 30
 # will deterministically fail every retry — don't burn API budget.
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
-# Transport failures that happen before the request leaves the client.
-_UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+# A failure to connect: nothing was sent, and another try can succeed.
+_RETRYABLE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 # Jitter keeps parallel workers from re-hitting a saturated rate-limit
 # window in lockstep.
@@ -167,22 +169,27 @@ class OpenRouterClient:
         req_timeout = timeout or self.request_timeout
 
         url = f"{self.base_url}/chat/completions"
-        headers = self._headers()
 
-        # Retryable: a failure before the request was sent, and _RETRYABLE_STATUS_CODES. Any
-        # other transport failure is not — the completion may already be generated and billed.
+        # Retryable: _RETRYABLE_ERRORS and _RETRYABLE_STATUS_CODES. A transport failure after
+        # sending is not — the completion may already be generated and billed.
         resp = None
         elapsed_ms = 0
         timeout_cfg = httpx_timeout(req_timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR)
         for attempt in range(self.retry + 1):
             t0 = time.monotonic()
             try:
-                resp = httpx.post(url, headers=headers, json=body, timeout=timeout_cfg)
-            except httpx.HTTPError as e:
+                resp = send_with_key(
+                    httpx.post,
+                    url,
+                    headers=self._headers(),
+                    key_header="Authorization",
+                    json=body,
+                    timeout=timeout_cfg,
+                )
+            except POST_ERRORS as e:
                 timed_out = isinstance(e, httpx.TimeoutException)
-                unsent = isinstance(e, _UNSENT_ERRORS)
                 limit = fired_after(timeout_cfg, e)
-                if unsent and attempt < self.retry:
+                if isinstance(e, _RETRYABLE_ERRORS) and attempt < self.retry:
                     delay = _retry_delay(attempt)
                     _log.warning(
                         "openrouter_retry_timeout" if timed_out else "openrouter_retry_connect",
@@ -201,7 +208,7 @@ class OpenRouterClient:
                         "model": model,
                         "timeout": limit,
                         "attempts": attempt + 1,
-                        "sent": not unsent,
+                        "sent": was_sent(e, url, headers=self._headers(), json=body),
                     },
                     cause=e,
                 )
@@ -237,7 +244,20 @@ class OpenRouterClient:
                 context={"model": model, "status_code": resp.status_code},
             )
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as e:
+            raise OpenRouterError(
+                "OpenRouter returned a body that is not JSON",
+                context={
+                    "model": model,
+                    "attempts": attempt + 1,
+                    "sent": True,
+                    # Not resp.text, which raises for a charset that cannot decode the body.
+                    "body_head": resp.content[:200].decode("utf-8", "replace"),
+                },
+                cause=e,
+            )
 
         if "error" in data:
             raise OpenRouterError(
@@ -333,9 +353,11 @@ class OpenRouterClient:
         """
         url = f"{self.base_url}/models"
         try:
-            resp = httpx.get(
+            resp = send_with_key(
+                httpx.get,
                 url,
                 headers=self._headers(),
+                key_header="Authorization",
                 timeout=httpx_timeout(timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR),
             )
         except httpx.TimeoutException as e:

@@ -647,6 +647,23 @@ class TestMalformedBodyContainment:
         assert count_remote_images(doc.read_text(encoding="utf-8")) == 1
 
 
+class TestNameTooLongForTheDisk:
+    @pytest.mark.parametrize("ext", [".png", ""])
+    @pytest.mark.parametrize("reuse_existing", [True, False])
+    def test_a_name_too_long_for_the_disk_keeps_its_remote_ref(self, tmp_path, ext, reuse_existing):
+        long_url, url = f"{IMG}/long", "https://example.com/images/a/one.png"
+        result = localize_images(
+            f"![a]({long_url})\n![b]({url})\n",
+            tmp_path / "images",
+            namer=lambda u: "n" * 300 + ext if u == long_url else "one.png",
+            fetcher=FakeFetcher(default=PNG),
+            reuse_existing=reuse_existing,
+        )
+        assert result.markdown == f"![a]({long_url})\n![b](images/one.png)\n"
+        assert [p.name for p in result.saved] == ["one.png"]
+        assert result.failed == 1
+
+
 class TestNonImageBodies:
     """A CDN URL that 200s with an HTML interstitial or a JSON error used to be
     written as `<name>.png`, retargeted in the document, and counted in

@@ -175,7 +175,7 @@ cd ~/projects/my-project
 pip install -U -e .
 ```
 
-PyPI versions are immutable — a published version can never be replaced, so bump the version for every release (never re-tag an existing one). A `~=1.0` consumer picks up every 1.x release — fixes and additive features — on the next reinstall with no pin change; a new major requires a deliberate pin bump. Fixes land on the newest 1.x release only. If OIDC trusted publishing isn't active for the run, publish manually from the pw-core checkout: `python -m build && twine upload -u __token__ dist/*`.
+PyPI versions are immutable — a published version can never be replaced, so bump the version for every release (never re-tag an existing one). A `~=1.0` consumer picks up every 1.x release on the next reinstall with no pin change; a new major requires a deliberate pin bump. Fixes land on the newest 1.x release only. If OIDC trusted publishing isn't active for the run, publish manually from the pw-core checkout: `python -m build && twine upload -u __token__ dist/*`.
 
 ### On a fresh machine
 

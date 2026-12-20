@@ -1,0 +1,58 @@
+{%- set live = job.status in ("pending", "running") -%}
+<div data-pw-jobs-live="{{ 'yes' if live else 'no' }}">
+<h1>
+  {{ job.action }} <span class="mono muted">#{{ job.id }} · {{ job.kind }}</span>
+  <span class="badge b-{{ job.status }}">{{ job.status }}</span>
+  {% if job.scope.href %}<a href="{{ job.scope.href }}">{{ job.scope.label }}</a>{% endif %}
+</h1>
+
+{% set done, total = job.progress_current or 0, job.progress_total or 0 %}
+<div class="bar"><div style="width: {{ [100 * done / total, 100] | min | round | int if total else 0 }}%"></div></div>
+<p class="muted">{% if total %}{{ done }}/{{ total }}{% if job.current_step %} — {{ job.current_step }}{% endif %}{% endif %}</p>
+{% if failure %}
+<div class="error" data-pw-jobs-scroll="failure">
+  {% if failure.reason %}<p>{{ failure.reason }}</p>{% endif %}
+  {% if failure.steps %}<p>{{ failure.steps }}. First: {{ failure.step_name }}{% if failure.step_error %}: {{ failure.step_error }}{% endif %}</p>{% endif %}
+</div>
+{% endif %}
+{% if live %}
+<p><button type="button" class="cancel" data-pw-jobs-cancel="{{ jobs_prefix }}/api/{{ job.id }}/cancel">Cancel job</button></p>
+{% endif %}
+
+<section>
+  <h2>Steps ({{ steps | length }})</h2>
+  <div class="scroll" data-pw-jobs-scroll="steps">
+  <table>
+    <thead><tr><th>#</th><th>Step</th><th>Status</th><th>Duration ms</th></tr></thead>
+    <tbody>
+      {% for s in steps %}
+      <tr><td>{{ s.step_index }}</td><td class="name">{% if s.label == s.name and not s.href %}<span class="mono">{{ s.name }}</span>{% else %}{% if s.href %}<a href="{{ s.href }}">{{ s.label }}</a>{% else %}{{ s.label }}{% endif %} <span class="mono muted">{{ s.name }}</span>{% endif %}</td>
+          <td><span class="badge b-{{ s.status }}">{{ s.status }}</span></td>
+          <td>{{ s.duration_ms or '—' }}</td></tr>
+      {% if s.error %}
+      <tr class="step-error"><td colspan="4"><div data-pw-jobs-scroll="step-{{ s.id }}">{{ s.error }}</div></td></tr>
+      {% endif %}
+      {% else %}
+      <tr><td colspan="4" class="muted">No steps.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <h2>Events ({{ events | length }})</h2>
+  <div class="scroll" data-pw-jobs-scroll="events">
+  <table>
+    <tbody>
+      {% for e in events %}
+      {% set at = e.created_at.isoformat(timespec="seconds") %}
+      <tr><td class="mono"><time datetime="{{ at }}">{{ at }}</time></td><td>{{ e.event_type }}</td><td class="message">{{ e.message }}</td></tr>
+      {% else %}
+      <tr><td class="muted">No events.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+</div>

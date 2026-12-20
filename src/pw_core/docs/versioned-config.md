@@ -14,9 +14,12 @@ CREATE TABLE report_config (
   report_id  INTEGER,                     -- scope
   version     INTEGER NOT NULL,            -- latest wins
   query  TEXT,                        -- payload
-  created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (report_id, version)              -- scope columns + version
 );
 ```
+
+`append_version` reads a scope's highest version and then inserts the next one, so two writers on the same scope can compute the same version. A unique key over the scope columns and the version column makes the second writer's insert raise SQLAlchemy's `IntegrityError`. The key treats NULLs as distinct, so it does not cover a scope whose value is `NULL` (such as `{"scope_id": None}`).
 
 ## Quick usage
 

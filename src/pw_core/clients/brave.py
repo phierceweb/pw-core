@@ -51,6 +51,7 @@ except ImportError as e:  # pragma: no cover - exercised by bare-install CI
 
 from pw_foundation.exceptions import ClientError
 from pw_foundation.utils.env import resolve_float, resolve_int, resolve_str
+from pw_core.clients._auth_header import send_with_key
 from pw_core.clients._httpx_timeout import fired_after, httpx_timeout
 
 
@@ -153,12 +154,17 @@ class BraveSearchClient:
             params.update(extra_params)
 
         url = f"{self.base_url}/web/search"
-        headers = self._headers()
-
         timeout = httpx_timeout(self.request_timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR)
         t0 = time.monotonic()
         try:
-            resp = httpx.get(url, headers=headers, params=params, timeout=timeout)
+            resp = send_with_key(
+                httpx.get,
+                url,
+                headers=self._headers(),
+                key_header="X-Subscription-Token",
+                params=params,
+                timeout=timeout,
+            )
         except httpx.TimeoutException as e:
             limit = fired_after(timeout, e)
             raise BraveSearchError(

@@ -187,7 +187,7 @@ Only failures that can plausibly succeed on a re-send are retried:
 | Other 4xx and 5xx (400, 401, 403, 404, 409, 422, 501, 505, 507, …) | no | Deterministic — fails identically every attempt, burning budget |
 | Connect failure, connect or pool timeout | yes | The request never reached the server |
 | Any other connection failure — a read or write timeout, a connection dropped or garbled once sent (`ReadError`, `RemoteProtocolError`), or one not shown to come before sending | no | The request may have reached the server; a completion may already be generated **and billed**, so a retry pays for the same prompt twice |
-| Validation errors (no model specified) | no | Raised before any request |
+| Validation errors (no model specified) or an API key that cannot go in a header | no | Raised before any request |
 | Anything else (non-SDK exception) | yes | Unclassifiable — assumed transient |
 
 ```python
@@ -213,6 +213,10 @@ The singleton requires `ANTHROPIC_API_KEY` to be set somewhere (env var or first
 ## Errors
 
 `AnthropicError` (subclass of `pw_foundation.exceptions.ClientError`) wraps any failure in the SDK call, the API call, or constructor validation. Carries `context={"model": ...}` for diagnostic logging via [`log_exception`](https://github.com/phierceweb/pw-foundation/blob/main/src/pw_foundation/docs/logging.md).
+
+`chat()` and `preflight()` refuse an API key that cannot go in a header, such as one with a trailing newline or a non-ASCII character, before connecting and without a retry. The error says what is wrong with the key and does not quote it.
+
+A failed call, or a client that cannot be built, leaves the API key out of the traceback's locals, for a log that prints them: the SDK and `httpx` frames that held the key have theirs cleared.
 
 The constructor raises `ImportError` (not `AnthropicError`) when the `anthropic` SDK isn't installed — that's a config problem, not a runtime client error. The error message names the install command: `pip install 'pw-core[anthropic]'`.
 

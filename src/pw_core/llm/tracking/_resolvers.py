@@ -12,14 +12,21 @@ cycles between parallel writers.
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
+from typing import NamedTuple
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection, Row
 
+from pw_foundation.log import get_logger
 from pw_core.db.connection import transaction
 from pw_core.db.dialect import insert_ignore_prefix as _insert_ignore_prefix
 from pw_core.db.dialect import insert_ignore_suffix as _insert_ignore_suffix
 
+logger = get_logger(__name__)
+
+_PROMPT_ATTEMPTS = 3
 
 _model_cache: dict[str, int] = {}
 _agent_cache: dict[str, int] = {}
@@ -91,28 +98,25 @@ def resolve_prompt_id(
     content: str,
     on_change: str = "keep_first",
 ) -> int | None:
-    """Return ``llm_prompts.id`` for ``(agent_type_id, part, version)``.
+    """Return the ``llm_prompts.id`` for a prompt text, registering it if needed.
 
-    INSERTs a new row on first sight; returns the existing id on
-    subsequent calls. The UNIQUE index on
-    ``(agent_type_id, part, version)`` makes INSERT-IGNORE idempotent
-    so concurrent first-callers race safely.
+    The row at ``(agent_type_id, part, version)`` is returned when it holds
+    ``content``, and inserted when the policy below finds nothing to reuse.
+    Concurrent callers with the same arguments get the same id.
 
-    Behavior when the row already exists but ``content`` differs from
-    the stored text is governed by ``on_change``:
+    ``on_change`` says what ``version`` means once that row holds other text:
 
-    - ``"keep_first"`` (default) — silently reuse the first-seen content.
-      Callers manage versions explicitly; they are expected to bump the
-      version number when prompt text changes materially. Best for apps
-      that want deliberate cohort boundaries in analytics.
+    - ``"keep_first"`` (default) — the row's identity. Return that row and
+      ignore the new text; callers bump the version when text changes.
 
-    - ``"update_unused"`` — if no ``llm_runs`` row references this prompt
-      yet, update the text in place (safe — nothing has cited it). If
-      any run has referenced it, insert a NEW row at ``version+1``.
-      Best for apps that auto-manage versions from text edits.
+    - ``"update_unused"`` — a label for new text. Each text is registered once
+      per ``(agent_type_id, part)``: if other rows already hold it, the one
+      with the lowest version is returned. New text takes ``version`` when it
+      is free, replaces the text of the row there when no ``llm_runs`` row
+      references it, and otherwise goes in at the next free version.
 
-    - ``"error"`` — raise ``ValueError`` if the content differs. Useful
-      in CI to catch "edited prompt but forgot to bump version."
+    - ``"error"`` — an assertion. Raise ``ValueError``, naming the version that
+      already holds the text or the next free one.
 
     Args:
         agent_type_id: pre-resolved via :func:`resolve_agent_type_id`.
@@ -125,131 +129,144 @@ def resolve_prompt_id(
             See above.
 
     Returns:
-        The resulting ``llm_prompts.id``, or ``None`` when ``content``
-        is empty.
+        The resulting ``llm_prompts.id``, or ``None`` when ``content`` is empty
+        or, with a warning logged, when the row could not be registered.
     """
     if not content or version is None:
         return None
     if on_change not in ("keep_first", "update_unused", "error"):
         raise ValueError(f"on_change must be keep_first|update_unused|error; got {on_change!r}")
 
-    import datetime as _dt
-
+    prompt = _Prompt(agent_type_id, part, int(version), content)
     with transaction() as conn:
-        prefix = _insert_ignore_prefix(conn)
-        suffix = _insert_ignore_suffix(conn)
+        found = _registered_prompt_id(conn, prompt, on_change)
+    if found is not None:
+        return found
 
-        # Read any existing row before we insert — need to know whether
-        # to mutate (update_unused policy) or raise (error policy).
-        row = conn.execute(
-            text(
-                """
-                SELECT id, content
-                  FROM llm_prompts
-                 WHERE agent_type_id = :aid AND part = :part AND version = :ver
-                """
-            ),
-            {"aid": agent_type_id, "part": part, "ver": int(version)},
-        ).fetchone()
+    for _ in range(_PROMPT_ATTEMPTS):
+        with _lock:
+            with transaction() as conn:
+                found = _registered_prompt_id(conn, prompt, on_change)
+                if found is None:
+                    _allocate_prompt(conn, prompt)
+            if found is None:
+                # A new transaction: under MySQL's REPEATABLE READ the one above cannot
+                # see the row another process won the insert with.
+                with transaction() as conn:
+                    found = _registered_prompt_id(conn, prompt, on_change)
+        if found is not None:
+            return found
 
-        if row is None:
-            conn.execute(
-                text(
-                    f"{prefix} INTO llm_prompts "
-                    "(agent_type_id, part, version, content, effective_date) "
-                    "VALUES (:aid, :part, :ver, :content, :eff)"
-                    f"{suffix}"
-                ),
-                {
-                    "aid": agent_type_id,
-                    "part": part,
-                    "ver": int(version),
-                    "content": content,
-                    "eff": _dt.date.today().isoformat(),
-                },
-            )
-            row = conn.execute(
-                text(
-                    """
-                    SELECT id, content
-                      FROM llm_prompts
-                     WHERE agent_type_id = :aid AND part = :part AND version = :ver
-                    """
-                ),
-                {"aid": agent_type_id, "part": part, "ver": int(version)},
-            ).fetchone()
-            return int(row[0]) if row else None
+    logger.warning(
+        "prompt_id_unresolved",
+        agent_type_id=agent_type_id,
+        part=part,
+        version=prompt.version,
+        on_change=on_change,
+        attempts=_PROMPT_ATTEMPTS,
+    )
+    return None
 
-        # Row exists. Fast path: content matches.
-        existing_id = int(row[0])
-        existing_content = row[1] or ""
-        if existing_content == content:
-            return existing_id
 
-        # Content differs — apply policy.
-        if on_change == "keep_first":
-            return existing_id
+class _Prompt(NamedTuple):
+    agent_type_id: int
+    part: str
+    version: int
+    content: str
 
-        if on_change == "error":
-            raise ValueError(
-                f"prompt content changed for agent_type_id={agent_type_id}, "
-                f"part={part!r}, version={version} — bump the version when "
-                "text changes materially, or pass on_change='update_unused'"
-            )
 
-        # on_change == "update_unused"
-        used_row = conn.execute(
-            text(
-                "SELECT 1 FROM llm_runs WHERE system_prompt_id = :pid "
-                "OR user_prompt_id = :pid LIMIT 1"
-            ),
-            {"pid": existing_id},
-        ).fetchone()
-        if used_row is None:
-            # Safe to mutate in place — nothing references this row.
-            conn.execute(
-                text("UPDATE llm_prompts SET content = :content WHERE id = :pid"),
-                {"content": content, "pid": existing_id},
-            )
-            return existing_id
-
-        # Row is referenced; bump to the next available version.
-        next_version_row = conn.execute(
-            text(
-                """
-                SELECT COALESCE(MAX(version), 0) + 1
-                  FROM llm_prompts
-                 WHERE agent_type_id = :aid AND part = :part
-                """
-            ),
-            {"aid": agent_type_id, "part": part},
-        ).fetchone()
-        next_version = int(next_version_row[0]) if next_version_row else int(version) + 1
-        conn.execute(
-            text(
-                f"{prefix} INTO llm_prompts "
-                "(agent_type_id, part, version, content, effective_date) "
-                "VALUES (:aid, :part, :ver, :content, :eff)"
-                f"{suffix}"
-            ),
-            {
-                "aid": agent_type_id,
-                "part": part,
-                "ver": next_version,
-                "content": content,
-                "eff": _dt.date.today().isoformat(),
-            },
+def _registered_prompt_id(conn: Connection, prompt: _Prompt, on_change: str) -> int | None:
+    """The id ``on_change`` gives without writing, or ``None`` when a row must be allocated."""
+    row = _prompt_at_version(conn, prompt)
+    if row is not None and (row.content == prompt.content or on_change == "keep_first"):
+        return int(row.id)
+    if row is not None and on_change == "error":
+        registered = _prompt_with_text(conn, prompt)
+        hint = (
+            f"this text is already registered as version {registered.version}"
+            if registered is not None
+            else f"next free version is {_next_free_version(conn, prompt)}"
         )
-        new_row = conn.execute(
-            text(
-                """
-                SELECT id FROM llm_prompts
-                 WHERE agent_type_id = :aid AND part = :part AND version = :ver
-                """
-            ),
-            {"aid": agent_type_id, "part": part, "ver": next_version},
-        ).fetchone()
-        return int(new_row[0]) if new_row else None
+        raise ValueError(
+            f"prompt content changed for agent_type_id={prompt.agent_type_id}, "
+            f"part={prompt.part!r}, version={prompt.version} — bump the version when "
+            f"text changes materially, or pass on_change='update_unused' ({hint})"
+        )
+    if on_change == "update_unused":
+        registered = _prompt_with_text(conn, prompt)
+        if registered is not None:
+            return int(registered.id)
+    return None
+
+
+def _allocate_prompt(conn: Connection, prompt: _Prompt) -> None:
+    """Store text that no row holds: at its version, in place, or at the next free version."""
+    row = _prompt_at_version(conn, prompt)
+    if row is None:
+        _insert_prompt(conn, prompt)
+        return
+    cited = conn.execute(
+        text(
+            "SELECT 1 FROM llm_runs WHERE system_prompt_id = :pid OR user_prompt_id = :pid LIMIT 1"
+        ),
+        {"pid": row.id},
+    ).fetchone()
+    if cited is None:
+        conn.execute(
+            text("UPDATE llm_prompts SET content = :content WHERE id = :pid"),
+            {"content": prompt.content, "pid": row.id},
+        )
+    else:
+        _insert_prompt(conn, prompt._replace(version=_next_free_version(conn, prompt)))
+
+
+def _prompt_at_version(conn: Connection, prompt: _Prompt) -> Row | None:
+    return conn.execute(
+        text(
+            "SELECT id, version, content FROM llm_prompts "
+            "WHERE agent_type_id = :aid AND part = :part AND version = :ver"
+        ),
+        {"aid": prompt.agent_type_id, "part": prompt.part, "ver": prompt.version},
+    ).fetchone()
+
+
+def _prompt_with_text(conn: Connection, prompt: _Prompt) -> Row | None:
+    """The lowest-version row of this ``(agent, part)`` holding exactly this text."""
+    rows = conn.execute(
+        text(
+            "SELECT id, version, content FROM llm_prompts "
+            "WHERE agent_type_id = :aid AND part = :part AND content = :content "
+            "ORDER BY version"
+        ),
+        {"aid": prompt.agent_type_id, "part": prompt.part, "content": prompt.content},
+    ).fetchall()
+    # A case-insensitive MySQL collation also matches near-equal texts.
+    return next((row for row in rows if row.content == prompt.content), None)
+
+
+def _next_free_version(conn: Connection, prompt: _Prompt) -> int:
+    highest = conn.execute(
+        text("SELECT MAX(version) FROM llm_prompts WHERE agent_type_id = :aid AND part = :part"),
+        {"aid": prompt.agent_type_id, "part": prompt.part},
+    ).scalar()
+    return int(highest or 0) + 1
+
+
+def _insert_prompt(conn: Connection, prompt: _Prompt) -> None:
+    conn.execute(
+        text(
+            f"{_insert_ignore_prefix(conn)} INTO llm_prompts "
+            "(agent_type_id, part, version, content, effective_date) "
+            f"VALUES (:aid, :part, :ver, :content, :eff){_insert_ignore_suffix(conn)}"
+        ),
+        {
+            "aid": prompt.agent_type_id,
+            "part": prompt.part,
+            "ver": prompt.version,
+            "content": prompt.content,
+            "eff": dt.date.today().isoformat(),
+        },
+    )
 
 
 def clear_caches() -> None:

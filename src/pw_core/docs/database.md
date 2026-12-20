@@ -23,7 +23,7 @@ get_engine()
 get_engine(db_url(fallback_sqlite="app.db"))
 ```
 
-The engine is cached as a module-level singleton — subsequent calls return the same engine, and concurrent first callers are serialized so exactly one engine (and one pool) is ever built. A later call passing a different URL still returns the cached engine and logs a `get_engine_url_ignored` warning (URLs credential-redacted); call `pw_core.db.connection.reset_engine()` first to switch databases.
+The engine is cached as a module-level singleton — subsequent calls return the same engine, and concurrent first callers are serialized so exactly one engine (and one pool) is ever built. A later call passing a different URL still returns the cached engine and logs a `get_engine_url_ignored` warning (each URL with the username and password SQLAlchemy parses from it hidden); call `pw_core.db.connection.reset_engine()` first to switch databases.
 
 ### URL resolution
 
@@ -65,6 +65,8 @@ When using SQLite, the engine automatically enables:
 - `PRAGMA journal_mode = WAL`
 - `PRAGMA busy_timeout = <SQLITE_BUSY_TIMEOUT>` — how long (ms) concurrent writers wait for a lock before failing. Defaults to `30000` (30s). Set the `SQLITE_BUSY_TIMEOUT` env var to override (e.g. `0` to fail immediately).
 
+`get_engine` builds SQLite engines on `NullPool`: each `transaction()` opens its own connection and closes it at the end, so an in-memory URL (`sqlite://`, `sqlite:///:memory:`) is a new, empty database in every `transaction()`. Use a file. In tests, [`pw_engine`](testing.md#pw_engine) gives each test its own file.
+
 ### Connect timeout
 
 MySQL and PostgreSQL engines are created with `connect_timeout` so an unreachable host fails fast instead of blocking the caller until the OS gives up on the socket. Precedence:
@@ -81,7 +83,7 @@ Only the TCP/handshake phase is bounded. Statement execution and pool checkout h
 
 `pw-doctor --db` resolves its probe timeout through the same helper (`pw_core.db.connection.connect_args`), with a `5` second default instead of `10`.
 
-### MySQL foreign keys
+### MySQL session settings
 
 On MySQL each connection runs `SET time_zone = '+00:00'`, so `TIMESTAMP` values round-trip as naive UTC, and `SET foreign_key_checks = 1`.
 
@@ -138,8 +140,9 @@ with read_only_transaction() as conn:
 ```
 
 - A refused statement raises SQLAlchemy's `DBAPIError`; the subclass is the driver's (`InternalError` on Postgres, `OperationalError` on MySQL and SQLite), so catch the base class.
-- The switch covers the connection for the whole block, not one transaction: a `commit()` inside the block, MySQL's implicit commit before DDL, and a statement string that commits before it writes are all still refused. On a pool that hands one connection to every borrower (`StaticPool`, used for in-memory SQLite) the switch applies to all of them and ends when any of them returns the connection.
-- The connection comes from the pool and is switched back when it returns there, however the block ends; one that cannot be switched back is discarded. A session that was already read-only (a server or role default, your own connect hook) is left read-only; if the server cannot report that setting, the block raises the driver's error before switching anything.
+- The switch covers the connection for the whole block, not one transaction: a `commit()` inside the block, MySQL's implicit commit before DDL, and a statement string that commits before it writes are all still refused. On a pool that hands one connection to every borrower (such as SQLAlchemy's `StaticPool`) the switch applies to all of them and ends when any of them returns the connection.
+- The connection comes from the pool and is switched back when it returns there, however the block ends; one that cannot be switched back is discarded. A session that was already read-only (a server or role default, your own connect hook) is left read-only.
+- The block raises before switching anything when it cannot tell whether the session is read-only — the driver's error if the server does not have the setting, `DataError` (`pw_foundation.exceptions`) if its value is not a plain on or off — and raises `DataError` on a connection detached from its pool, which would never be switched back.
 - It is not tested on MariaDB, where it reads `@@session.transaction_read_only`: MariaDB has that variable from 11.1 (`tx_read_only` before it), and on an older server the block raises the driver's error before switching anything.
 - It is a guard against mistakes, not a sandbox. SQL that turns the switch off itself (`SET SESSION ... READ WRITE`, `BEGIN READ WRITE`, `PRAGMA query_only = OFF`) writes again, as does a connection you `invalidate()` inside the block (it reconnects without the switch), and some side effects are not table writes: on SQLite other `PRAGMA`s and `ATTACH` still run (a `journal_mode` change persists; `ATTACH` creates an empty file), and Postgres or MySQL session locks can still be taken until the block ends. Run untrusted SQL under a database role that holds no write privilege.
 
@@ -285,7 +288,7 @@ my_refs = Table(
 )
 ```
 
-Available: `PK_INT` / `PK_SMALL` / `PK_BIG`, `FK_INT` / `FK_SMALL` / `FK_BIG` (UNSIGNED on MySQL; `Integer` base so SQLite autoincrement works), `TIMESTAMP_US` (microsecond precision; TIMESTAMPTZ on Postgres), `LARGE_TEXT` (MEDIUMTEXT on MySQL), `JSON_` (JSONB on Postgres; Python `None` stores as SQL NULL, not JSON `null` — pass `sqlalchemy.JSON.NULL` to store a JSON null), and `server_now()` (`CURRENT_TIMESTAMP(6)` on MySQL — required for `TIMESTAMP(6)` defaults under STRICT_TRANS_TABLES).
+Available: `PK_INT` / `PK_SMALL` / `PK_BIG`, `FK_INT` / `FK_SMALL` / `FK_BIG` (UNSIGNED on MySQL; `Integer` base so SQLite autoincrement works), `TIMESTAMP_US` (microsecond precision; TIMESTAMPTZ on Postgres, text on SQLite), `LARGE_TEXT` (MEDIUMTEXT on MySQL), `JSON_` (JSONB on Postgres; Python `None` stores as SQL NULL, not JSON `null` — pass `sqlalchemy.JSON.NULL` to store a JSON null), and `server_now()` (`CURRENT_TIMESTAMP(6)` on MySQL — required for `TIMESTAMP(6)` defaults under STRICT_TRANS_TABLES). On SQLite `server_now()` renders `CURRENT_TIMESTAMP`, which stamps whole seconds; a bound `DateTime` keeps fractional seconds.
 
 ## Model name resolver
 

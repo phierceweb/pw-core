@@ -66,7 +66,10 @@ FK_BIG = (
 
 
 class server_now(expression.FunctionElement):
-    """Cross-dialect server-side timestamp default with microsecond precision.
+    """Cross-dialect server-side timestamp default.
+
+    Microsecond precision on MySQL and Postgres; SQLite's ``CURRENT_TIMESTAMP``
+    stamps whole seconds.
 
     MySQL requires ``CURRENT_TIMESTAMP(6)`` to match ``TIMESTAMP(6)`` columns
     under STRICT_TRANS_TABLES; plain ``CURRENT_TIMESTAMP`` is rejected as an

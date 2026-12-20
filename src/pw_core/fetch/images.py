@@ -343,11 +343,12 @@ def _localize_one(
     """Fetch (or reuse) one image; returns its local path, or None on failure."""
     base = namer(fetch_url)
     has_ext = Path(base).suffix.lower() in _IMAGE_EXTENSIONS
-    if reuse_existing:
-        existing = _existing_local(images_dir, base, has_ext)
-        if existing is not None:
-            return existing
     try:
+        if reuse_existing:
+            # Raises OSError for a name past the disk's length limit.
+            existing = _existing_local(images_dir, base, has_ext)
+            if existing is not None:
+                return existing
         _final, data = fetcher.get_bytes(fetch_url, timeout_s=_DEFAULT_TIMEOUT_S)
         sniffed = sniff_image_ext(data)
         if sniffed is None:

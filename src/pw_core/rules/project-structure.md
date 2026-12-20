@@ -116,8 +116,8 @@ Pin both packages in `pyproject.toml` — a pw-core consumer imports `pw_foundat
 ```toml
 [project]
 dependencies = [
-    "pw-foundation~=1.0",          # 1.x: minor releases are additive
-    "pw-core[<extras>]~=1.0",      # 1.x: minor releases are additive
+    "pw-foundation~=1.0",          # takes every 1.x release
+    "pw-core[<extras>]~=1.0",      # takes every 1.x release
 ]
 ```
 

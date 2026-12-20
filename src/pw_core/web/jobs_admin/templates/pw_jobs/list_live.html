@@ -1,0 +1,41 @@
+{%- set live = jobs | selectattr("status", "in", ["pending", "running"]) | first is defined -%}
+<div data-pw-jobs-live="{{ 'yes' if live else 'no' }}">
+<h1>Jobs <span class="muted">({{ total }} total — page {{ page }} of {{ total_pages }})</span></h1>
+<div class="scroll" data-pw-jobs-scroll="jobs">
+<table>
+  <thead>
+    <tr>
+      {% macro col(key, label) -%}
+      <th><a href="{{ jobs_prefix }}?page=1&per_page={{ per_page }}&sort={{ key }}&dir={{ 'asc' if sort == key and dir == 'desc' else 'desc' }}">{{ label }}{% if sort == key %} {{ '▲' if dir == 'asc' else '▼' }}{% endif %}</a></th>
+      {%- endmacro %}
+      {{ col('id', 'ID') }}
+      {{ col('kind', 'Action') }}
+      <th>Scope</th>
+      {{ col('status', 'Status') }}
+      <th>Progress</th>
+      {{ col('created_at', 'Created') }}
+    </tr>
+  </thead>
+  <tbody>
+    {% for j in jobs %}
+    {% set at = j.created_at.isoformat(timespec="seconds") %}
+    {% set reason = (j.error or "").strip().splitlines() | first if j.status in ("failed", "partial", "canceled") %}
+    <tr>
+      <td><a href="{{ jobs_prefix }}/{{ j.id }}">#{{ j.id }}</a></td>
+      <td>{{ j.action }} <span class="mono muted">{{ j.kind }}</span></td>
+      <td>{% if j.scope.href %}<a href="{{ j.scope.href }}">{{ j.scope.label }}</a>{% else %}{{ j.scope.label or '' }}{% endif %}</td>
+      <td><span class="badge b-{{ j.status }}">{{ j.status }}</span>{% if reason %}<div class="reason">{{ reason | truncate(120) }}</div>{% endif %}</td>
+      <td>{% if j.progress_total %}{{ j.progress_current }}/{{ j.progress_total }}{% else %}&mdash;{% endif %}</td>
+      <td class="mono"><time datetime="{{ at }}">{{ at }}</time></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">No jobs.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="pager">
+  {% if has_prev %}<a href="{{ jobs_prefix }}?page={{ page - 1 }}&per_page={{ per_page }}&sort={{ sort }}&dir={{ dir }}">&larr; Prev</a>{% endif %}
+  {% if has_next %}<a href="{{ jobs_prefix }}?page={{ page + 1 }}&per_page={{ per_page }}&sort={{ sort }}&dir={{ dir }}">Next &rarr;</a>{% endif %}
+</div>
+</div>

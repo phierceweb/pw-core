@@ -9,6 +9,7 @@ from sqlalchemy.exc import DBAPIError
 import pw_core.db as db
 import pw_core.db.connection as conn_mod
 from pw_core.db import read_only_transaction, transaction
+from pw_foundation.exceptions import DataError
 
 
 @pytest.fixture()
@@ -130,8 +131,63 @@ def test_a_session_that_was_already_read_only_is_left_read_only(notes):
         conn.commit()
     with read_only_transaction() as conn:
         assert conn.execute(text("SELECT body FROM ro_notes")).scalar() == "kept"
+        with pytest.raises(DBAPIError):
+            conn.execute(text("INSERT INTO ro_notes VALUES (2, 'inside')"))
     with pytest.raises(DBAPIError), notes.connect() as conn:
         conn.execute(text("INSERT INTO ro_notes VALUES (2, 'after')"))
+
+
+def test_a_read_only_transaction_is_not_taken_for_a_read_only_session(notes, monkeypatch):
+    """``transaction_read_only`` is on here; only ``default_transaction_read_only`` says that the
+    session would write again after a commit."""
+    if notes.dialect.name != "postgresql":
+        pytest.skip("only Postgres reports the transaction and the session apart")
+    reader = notes.execution_options(postgresql_readonly=True)
+    monkeypatch.setattr(conn_mod, "_engine", reader)
+    with read_only_transaction() as conn, pytest.raises(DBAPIError):
+        conn.execute(text("COMMIT; INSERT INTO ro_notes VALUES (2, 'new')"))
+    monkeypatch.setattr(conn_mod, "_engine", notes)
+    assert _bodies() == ["kept"]
+
+
+@pytest.mark.parametrize("answer", ["'maybe'", "2", "''", "NULL"])
+def test_an_unrecognised_state_raises_before_switching(notes, monkeypatch, answer):
+    from pw_core.db import read_only
+
+    _state, on, off = read_only._SWITCH[notes.dialect.name]
+    monkeypatch.setitem(read_only._SWITCH, notes.dialect.name, (f"SELECT {answer}", on, off))
+    entered = []
+    with pytest.raises(DataError):
+        with read_only_transaction():
+            entered.append(True)
+    assert entered == []
+    with transaction() as conn:
+        conn.execute(text("INSERT INTO ro_notes VALUES (2, 'after')"))
+    assert _bodies() == ["kept", "after"]
+
+
+def test_a_connection_that_would_not_be_switched_back_raises(notes):
+    from pw_core.db import read_only
+
+    def _detach(conn):
+        conn.detach()
+
+    def _record(conn, cursor, statement, *args):
+        ran.append(statement)
+
+    state, _on, _off = read_only._SWITCH[notes.dialect.name]
+    entered, ran = [], []
+    event.listen(notes, "engine_connect", _detach)
+    event.listen(notes, "before_cursor_execute", _record)
+    try:
+        with pytest.raises(DataError):
+            with read_only_transaction():
+                entered.append(True)
+    finally:
+        event.remove(notes, "engine_connect", _detach)
+        event.remove(notes, "before_cursor_execute", _record)
+    assert entered == []
+    assert ran == [state]
 
 
 def test_a_server_that_cannot_report_its_state_raises_before_switching(notes, monkeypatch):

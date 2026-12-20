@@ -316,6 +316,8 @@ tag first to size the set.
 
 **Do not** call this on a schedule from inside framework code. Wire it up as an admin command or weekly cron in the consumer project.
 
+`merge_duplicate_prompts()` collapses `llm_prompts` rows that hold the same text — a one-off cleanup, see [prompts.md](prompts.md#merging-duplicate-rows).
+
 ---
 
 ## Schema overview
@@ -468,6 +470,7 @@ To pre-seed slugs (e.g. for an admin UI dropdown) write them in your project's d
 
 From `pw_core.llm.tracking`:
 
+- `merge_duplicate_prompts(*, dry_run=False, conn=None)` — leave one `llm_prompts` row per `(agent_type, part, text)` and repoint the runs; see [prompts.md](prompts.md#merging-duplicate-rows).
 - `resolve_llm_model_id(name)` — the `llm_models.id` for a model name, inserting the row if needed.
 - `ALL_TABLES` — the tracking tables' SQLAlchemy `Table` objects, for DDL in tests and migrations.
 - `clear_resolver_caches()` — drop the cached model and agent-type ids (tests).

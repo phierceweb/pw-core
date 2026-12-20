@@ -39,6 +39,15 @@ def test_wheel_built_through_the_sdist_matches_the_source_tree(tmp_path):
         }
     shipped = {n for n in names if n.startswith("pw_core/")}
     assert shipped == _tree_members()
+    partials = "pw_core/web/jobs_admin/templates/pw_jobs/"
+    assert {n.removeprefix(partials) for n in shipped if n.startswith(partials)} == {
+        "detail_body.html",
+        "detail_live.html",
+        "list_body.html",
+        "list_live.html",
+        "live_script.html",
+        "styles.html",
+    }
     assert rules and rules == {
         f"pw_core/rules/{p.name}": p.read_bytes() for p in RULES.glob("*.md")
     }

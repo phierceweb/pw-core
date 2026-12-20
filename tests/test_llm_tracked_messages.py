@@ -446,3 +446,38 @@ class TestMetadataAndWindow:
             model="test-model",
         )
         assert end_call_recording() == []
+
+
+def test_edited_spec_text_at_an_unchanged_version_registers_once(pw_tables, pw_connection):
+    from pw_core.llm.tracked import tracked_messages_call
+
+    def call(spec: dict) -> None:
+        tracked_messages_call(
+            client=FakeChat(),
+            agent_type="probe",
+            messages=MESSAGES,
+            model="test-model",
+            spec=spec,
+            spec_on_change="update_unused",
+        )
+
+    call(SPEC)
+    edited = {**SPEC, "system": "You are a careful @@ROLE@@.", "user": "Shorten: @@THING@@"}
+    for _ in range(5):
+        call(edited)
+
+    runs = pw_connection.execute(
+        text("SELECT system_prompt_id, user_prompt_id FROM llm_runs ORDER BY id")
+    ).fetchall()
+    assert len(runs) == 6
+    assert len({tuple(r) for r in runs[1:]}) == 1
+    assert None not in runs[1]
+    stored = pw_connection.execute(
+        text("SELECT part, version, content FROM llm_prompts ORDER BY part, version")
+    ).fetchall()
+    assert [tuple(r) for r in stored] == [
+        ("system", 4, SPEC["system"]),
+        ("system", 5, edited["system"]),
+        ("user", 4, SPEC["user"]),
+        ("user", 5, edited["user"]),
+    ]

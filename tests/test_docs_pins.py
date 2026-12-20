@@ -36,8 +36,10 @@ _DEP_VERSIONS = (
 )
 
 
+# Also exempt: the version comment after a workflow step's ``uses: <action>@<commit SHA>``.
 _DEP_BEFORE = re.compile(
     r"(?<![\w-])(?:" + "|".join(re.escape(d) for d in _DEP_VERSIONS) + r")(?:\[[^\]]*\])?\W{0,3}$"
+    r"|\buses:\s+\S+@[0-9a-f]{40} # $"
 )
 
 
@@ -164,6 +166,19 @@ def test_dependency_versions_are_exempt_only_when_adjacent():
     assert _offending_starts(f"a scruffy 1.{nxt}.0 release", high - 1, 1, 0, current=True)
     assert not _offending_starts(f"needs pw-foundation 1.{nxt}.0", high - 1, 1, 0, current=True)
     assert not _offending_starts(f"uvicorn[standard]>=0.{high}.0", high - 1, 1, 0, current=True)
+
+
+def test_an_action_version_is_exempt_only_after_its_commit_sha():
+    sha, nxt = "7245906fb61fa33a13554f9d5fb856fe61758086", 2
+
+    def flagged(line: str) -> bool:
+        return bool(_offending_starts(line, FINAL_ZERO_MINOR, 1, 0, current=True))
+
+    assert not flagged(f"      - uses: pypa/publish@{sha} # v1.{nxt}.3")
+    assert flagged(f"      - uses: pypa/publish@v1.{nxt}.3")
+    assert flagged(f"      - uses: pypa/publish@{sha[:-1]} # v1.{nxt}.3")
+    assert flagged(f"      - uses: pypa/publish@{sha} # pw-core v1.{nxt}.3")
+    assert flagged(f"pip install git+https://example.invalid/pw-core@{sha} # v1.{nxt}.0")
 
 
 def test_final_zero_minor_is_the_last_zero_line_heading():
@@ -303,7 +318,7 @@ _BASE_PIN_THREE_COMPONENTS = re.compile(r"pw-foundation\s*~=\s*1\.0\.\d")
 
 
 def test_base_pin_examples_use_two_components():
-    """``pw-foundation~=1.0`` admits every additive 1.x release; a third component
+    """``pw-foundation~=1.0`` admits every 1.x release; a third component
     (``~=1.0.0``) would pin consumers to 1.0.x patches and miss them."""
     offenders = []
     for path in _pin_example_files():

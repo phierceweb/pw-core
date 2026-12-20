@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     extras = args.extras or DEFAULT_EXTRAS[args.layout]
     siblings = ["pw-foundation"] + ([] if args.base_only else ["pw-core"])
     pins = [BASE_PIN] + ([] if args.base_only else [core_pin(extras)])
-    note = "pw-foundation is 1.x (minor releases are additive)"
+    note = "the pw-foundation pin takes every 1.x release"
     if not args.base_only:
         note += "; the pw-core pin takes every later release of its major"
     deps = "\n".join([f"    # {note}.", *(f'    "{pin}",' for pin in pins)])

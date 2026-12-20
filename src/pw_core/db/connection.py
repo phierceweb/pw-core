@@ -25,7 +25,7 @@ from typing import Iterator
 
 from sqlalchemy import create_engine, event, pool, text
 from sqlalchemy.engine import Connection, Engine, make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import ArgumentError, OperationalError
 
 from pw_foundation.exceptions import ConfigurationError
 from pw_foundation.log import get_logger
@@ -93,11 +93,19 @@ def dialect_of(url: str | None = None) -> str:
 _engine: Engine | None = None
 _engine_lock = threading.Lock()
 
-_URL_CREDS = re.compile(r"^([a-z0-9+.-]+://)[^@/]+@", re.IGNORECASE)
-
 
 def _redact_url(url: str) -> str:
-    return _URL_CREDS.sub(r"\1***@", url)
+    try:
+        parsed = make_url(url)
+    except (ArgumentError, ValueError):  # ValueError: a port that is not a number
+        return "<unparsable database URL>"
+    if parsed.username is None:
+        return url
+    scheme, sep, rest = parsed.render_as_string().partition("://")
+    authority, slash, path = rest.partition("/")
+    # Rendered credentials are percent-encoded, so the last "@" before the path ends them,
+    # also when a raw "@" in a password left its end in the host.
+    return f"{scheme}{sep}***@{authority.rpartition('@')[2]}{slash}{path}"
 
 
 def _install_mysqldb_shim(url: str) -> None:
@@ -202,6 +210,7 @@ def _install_server_session_setup(engine: Engine, dialect: str) -> None:
             cur = dbapi_conn.cursor()
             cur.execute("SET TIME ZONE 'UTC'")
             cur.close()
+            dbapi_conn.commit()  # a rollback would otherwise undo the SET
 
 
 def reset_engine() -> None:

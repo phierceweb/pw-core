@@ -981,11 +981,14 @@ class TestTimeouts:
         assert mock_post.call_count == 1
         assert exc.value.context["sent"] is True
 
+    @pytest.mark.parametrize("exc_type", ["ConnectTimeout", "PoolTimeout"])
     @patch("pw_core.clients.openrouter.httpx.post")
-    def test_an_unsent_timeout_that_exhausts_retries_reports_sent_false(self, mock_post, sleeps):
+    def test_an_unsent_timeout_that_exhausts_retries_reports_sent_false(
+        self, mock_post, sleeps, exc_type
+    ):
         import httpx
 
-        mock_post.side_effect = httpx.ConnectTimeout("no route")
+        mock_post.side_effect = getattr(httpx, exc_type)("no route")
         with pytest.raises(OpenRouterError) as exc:
             self._chat(OpenRouterClient(api_key="k", retry=1))
         assert mock_post.call_count == 2
@@ -1080,3 +1083,113 @@ class TestTimeouts:
         content, _ = self._chat(OpenRouterClient(api_key="k", retry=1))
         assert content == "ok"
         assert mock_post.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Failures outside a timeout or a dropped connection
+# ---------------------------------------------------------------------------
+
+
+class TestRequestsThatCannotBeBuiltAndBadReplies:
+    def _fails(self, *, retry=2, temperature=0.2, **client):
+        client = OpenRouterClient(**{"api_key": "k", "retry": retry, **client})
+        with pytest.raises(OpenRouterError) as exc:
+            client.chat([{"role": "user", "content": "x"}], "m", temperature=temperature)
+        return exc.value
+
+    @pytest.fixture(autouse=True)
+    def _no_proxy(self, monkeypatch):
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+
+    @pytest.mark.parametrize(
+        ("client", "cause"),
+        [
+            ({"base_url": "http://[::1"}, "InvalidURL"),
+            ({"base_url": "http://127.0.0.1:port"}, "InvalidURL"),
+            ({"base_url": "openrouter.example/api"}, "UnsupportedProtocol"),
+            ({"base_url": "http://openrouter..example/api"}, "UnicodeError"),
+            ({"api_key": "“k”"}, "LocalProtocolError"),
+            ({"app_name": "“a”"}, "UnicodeEncodeError"),
+            ({"temperature": math.nan}, "ValueError"),
+        ],
+    )
+    def test_a_request_that_cannot_be_built_was_not_sent(self, sleeps, client, cause):
+        error = self._fails(**client)
+        assert cause in {cls.__name__ for cls in type(error.__cause__).__mro__}
+        assert (error.context["attempts"], error.context["sent"]) == (1, False)
+        assert error.context["model"] == "m"
+        assert sleeps == []
+
+    def test_an_unreadable_ca_file_was_not_sent(self, sleeps, monkeypatch):
+        monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/ca.pem")
+        error = self._fails(base_url="https://127.0.0.1:1")
+        assert isinstance(error.__cause__, OSError)
+        assert (error.context["attempts"], error.context["sent"]) == (1, False)
+
+    @pytest.mark.parametrize("proxied", [False, True])
+    @pytest.mark.parametrize("location", ["data:,x", "http://xn--/"])
+    def test_a_redirect_httpx_cannot_parse_was_sent(self, sleeps, monkeypatch, location, proxied):
+        """httpx raises the same bare types here as for a request it cannot build."""
+        import http.server
+        import threading
+
+        import httpx
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Redirect) as server:
+            threading.Thread(target=server.handle_request, daemon=True).start()
+            base_url = f"http://127.0.0.1:{server.server_port}"
+            if proxied:  # the proxy gets the request although the host could not be looked up
+                monkeypatch.setenv("HTTP_PROXY", base_url)
+                base_url = "http://openrouter..example"
+            error = self._fails(base_url=base_url)
+        assert isinstance(error.__cause__, (ValueError, httpx.InvalidURL))
+        assert (error.context["attempts"], error.context["sent"]) == (1, True)
+
+    @pytest.mark.parametrize("exc_type", ["ProxyError", "LocalProtocolError"])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_failure_httpx_raises_before_sending_is_not_retried(
+        self, mock_post, sleeps, exc_type
+    ):
+        import httpx
+
+        mock_post.side_effect = getattr(httpx, exc_type)("refused")
+        error = self._fails()
+        assert mock_post.call_count == 1
+        assert sleeps == []
+        assert (error.context["attempts"], error.context["sent"]) == (1, False)
+
+    @pytest.mark.parametrize("body", [b"<html>sign in</html>", b"", b'{"id": "\xff"}'])
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_200_that_is_not_json_was_sent(self, mock_post, sleeps, body):
+        import httpx
+
+        mock_post.side_effect = [httpx.Response(503), httpx.Response(200, content=body)]
+        error = self._fails()
+        assert isinstance(error.__cause__, ValueError)
+        assert mock_post.call_count == 2
+        assert (error.context["attempts"], error.context["sent"]) == (2, True)
+        assert error.context["body_head"] == httpx.Response(200, content=body).text
+
+    @patch("pw_core.clients.openrouter.httpx.post")
+    def test_a_200_its_own_charset_cannot_decode_was_sent(self, mock_post):
+        import httpx
+
+        mock_post.return_value = httpx.Response(
+            200, content=b"<html>", headers={"Content-Type": "text/html; charset=utf-16"}
+        )
+        error = self._fails()
+        assert error.context["sent"] is True
+        assert error.context["body_head"] == "<html>"

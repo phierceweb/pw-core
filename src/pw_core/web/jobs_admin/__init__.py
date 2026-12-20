@@ -10,11 +10,14 @@ mounted into a consumer app with one call::
         auth_dep=require_admin,            # required; allow_unauthenticated=True to run open
         kind_labels={"sync_pass": "sync"},
         describe=lambda job: {"label": project_label(job), "href": project_url(job)},
+        describe_step=lambda step, job: {"label": step_label(step), "href": None},
         terminate_hook=terminate_job,      # subprocess-mode consumers only
     ))
 
-Templates are self-contained (no consumer base template or CSS assumed);
-pass ``templates=`` to reskin. Cancel is soft — transition the row, 409 on
+The default pages are self-contained. To put them inside an app's own
+layout, pass ``templates=`` with a ``jobs_list.html`` / ``job_detail.html``
+that extends the app's base and includes ``pw_jobs/list_body.html`` /
+``pw_jobs/detail_body.html``. Cancel is soft — transition the row, 409 on
 an already-terminal job — with ``terminate_hook`` invoked first when the
 consumer's jobs run as killable subprocesses.
 """
@@ -27,6 +30,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
+from jinja2 import ChoiceLoader, FileSystemLoader
 from pydantic import BaseModel
 
 from pw_foundation.exceptions import ConfigurationError, PreconditionError
@@ -51,11 +55,51 @@ def _split_bundle(bundle: dict) -> dict:
     return {"job": job, "steps": steps, "events": events}
 
 
+def _failure_summary(job: dict, steps: list[dict]) -> dict | None:
+    """What the detail page's failure block says, or ``None`` when nothing failed."""
+    if job.get("status") == "succeeded":
+        return None
+    reason = (job.get("error") or "").strip() or None
+    if reason is None and job.get("error_class"):
+        reason = f"{job['error_class']} (no message)"
+    # A retry adds a row under the same name, so the last row says how the step stands.
+    latest = {step["name"]: step for step in steps}
+    failed = [step for step in latest.values() if step.get("status") == "failed"]
+    if reason is None and not failed:
+        if job.get("status") != "failed":
+            return None
+        reason = "No reason was recorded."
+    first = failed[0] if failed else {}
+    # An exception that escaped a step is recorded on both the step and the job.
+    step_error = first.get("error") if first.get("error") != reason else None
+    noun = "step" if len(latest) == 1 else "steps"
+    return {
+        "reason": reason,
+        "steps": f"{len(failed)} of {len(latest)} {noun} failed" if failed else None,
+        "step_name": first.get("label") or first.get("name"),
+        "step_error": step_error,
+    }
+
+
+class _FallbackLoader(FileSystemLoader):
+    """pw-core's job templates, searched after the consumer's own."""
+
+
+def _add_fallback(templates: Jinja2Templates) -> None:
+    env = templates.env
+    loaders = env.loader.loaders if isinstance(env.loader, ChoiceLoader) else [env.loader]
+    if any(isinstance(loader, _FallbackLoader) for loader in loaders):
+        return
+    fallback = _FallbackLoader(str(_TEMPLATE_DIR))
+    env.loader = ChoiceLoader([env.loader, fallback]) if env.loader else fallback
+
+
 def make_jobs_router(
     *,
     auth_dep: Callable | None = None,
     kind_labels: dict[str, str] | None = None,
     describe: Callable[[dict], dict | None] | None = None,
+    describe_step: Callable[[dict, dict], dict | None] | None = None,
     terminate_hook: Callable[[int], bool] | None = None,
     templates: Jinja2Templates | None = None,
     prefix: str = "/jobs",
@@ -74,10 +118,16 @@ def make_jobs_router(
         kind_labels: kind → human action label for the list/detail pages.
         describe: ``job_row -> {"label": str, "href": str} | None`` — the
             consumer's scope link (a project, a document, …).
+        describe_step: ``(step_row, job_row) -> {"label": str, "href": str |
+            None} | None`` — a readable name and link for a step. ``None``
+            shows the step's own name. Called for every step on every poll,
+            so keep it to string work on the two rows.
         terminate_hook: ``job_id -> bool`` invoked before the soft cancel;
             pass :func:`pw_core.jobs.workers.terminate_job` when jobs run
             as subprocesses. ``None`` for thread-mode consumers.
-        templates: Override the self-contained default templates.
+        templates: The consumer's environment. Its ``jobs_list.html`` and
+            ``job_detail.html`` are used when present; pw-core's template
+            directory is added to its loader as a fallback for the rest.
         prefix: Mount prefix for pages (``{prefix}``, ``{prefix}/{id}``) and
             API (``{prefix}/api/...``).
         allow_unauthenticated: Explicit opt-in to mount with no ``auth_dep``
@@ -97,6 +147,8 @@ def make_jobs_router(
     labels = kind_labels or {}
     if templates is None:
         templates = Jinja2Templates(directory=str(_TEMPLATE_DIR))
+    else:
+        _add_fallback(templates)
     templates.env.globals["jobs_prefix"] = prefix
 
     deps = [Depends(auth_dep)] if auth_dep is not None else []
@@ -111,6 +163,11 @@ def make_jobs_router(
             "scope": scope or {},
         }
 
+    def _display_step(step: dict, job: dict) -> dict:
+        described = (describe_step(step, job) if describe_step is not None else None) or {}
+        label = described.get("label") or step["name"]
+        return {**step, "label": label, "href": described.get("href")}
+
     @router.get("", response_model=None, name="jobs_admin_jobs_list")
     def jobs_list(
         request: Request,
@@ -118,6 +175,7 @@ def make_jobs_router(
         per_page: int = Query(50, ge=1, le=200),
         sort: str = Query("created_at"),
         dir: str = Query("desc"),
+        partial: bool = Query(False),
     ):
         pg = paginate_params(
             page,
@@ -137,8 +195,9 @@ def make_jobs_router(
         total_pages = max(1, math.ceil(total / pg["per_page"]))
         return templates.TemplateResponse(
             request,
-            "jobs_list.html",
+            "pw_jobs/list_live.html" if partial else "jobs_list.html",
             {
+                "jobs_prefix": prefix,
                 "jobs": [_display(r) for r in rows],
                 "total": total,
                 "total_pages": total_pages,
@@ -177,18 +236,21 @@ def make_jobs_router(
         return safe_json_response(_split_bundle(bundle))
 
     @router.get("/{job_id}", response_model=None, name="jobs_admin_job_detail")
-    def job_detail(request: Request, job_id: int):
+    def job_detail(request: Request, job_id: int, partial: bool = Query(False)):
         bundle = JobRepo().get_with_steps(job_id)
         if bundle is None:
             raise HTTPException(404, f"job {job_id} not found")
         parts = _split_bundle(bundle)
+        steps = [_display_step(step, parts["job"]) for step in parts["steps"]]
         return templates.TemplateResponse(
             request,
-            "job_detail.html",
+            "pw_jobs/detail_live.html" if partial else "job_detail.html",
             {
+                "jobs_prefix": prefix,
                 "job": _display(parts["job"]),
-                "steps": parts["steps"],
+                "steps": steps,
                 "events": parts["events"],
+                "failure": _failure_summary(parts["job"], steps),
             },
         )
 

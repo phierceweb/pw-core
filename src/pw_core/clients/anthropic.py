@@ -55,6 +55,7 @@ from pw_core.clients._anthropic_retry import (
     _is_retryable as _is_retryable,
     _request_left_the_client as _request_left_the_client,
 )
+from pw_core.clients._auth_header import REFUSED_KEY, can_be_sent, clear_frames_holding
 
 _log = get_logger(__name__)
 
@@ -109,6 +110,9 @@ class AnthropicClient:
                 "AnthropicClient requires a non-empty api_key. "
                 "Set ANTHROPIC_API_KEY in your environment or pass api_key=."
             )
+        self.api_key = api_key
+        self._sdk_key = api_key  # what the SDK sends, whatever api_key is set to later
+        del api_key  # the traceback of a failure below includes this frame
         try:
             from anthropic import Anthropic
         except ImportError as e:
@@ -117,15 +121,18 @@ class AnthropicClient:
                 "pip install 'pw-core[anthropic]'"
             ) from e
 
-        self.api_key = api_key
         self.model = model
         self.request_timeout = request_timeout
         self.retry = retry
         # max_retries=0: the SDK's own default (2) would multiply with the
         # retry loop in chat(), turning one logical request into up to six.
-        self._client = Anthropic(
-            api_key=api_key, timeout=_sdk_timeout(request_timeout), max_retries=0
-        )
+        try:
+            self._client = Anthropic(
+                api_key=self._sdk_key, timeout=_sdk_timeout(request_timeout), max_retries=0
+            )
+        except Exception as e:
+            clear_frames_holding(self._sdk_key, e)
+            raise
 
     def chat(
         self,
@@ -216,6 +223,13 @@ class AnthropicClient:
                 call_kwargs["system"] = system
         call_kwargs.update(kwargs)
 
+        if not can_be_sent(self._sdk_key):
+            # Raised before the SDK sees the key: httpx would quote it, and httpcore would log it.
+            raise AnthropicError(
+                f"Anthropic API call failed (after 1 attempt(s)): {REFUSED_KEY}",
+                context={"model": resolved_model, "attempts": 1},
+            )
+
         # Only retryable failures are re-sent (see _is_retryable); everything
         # else wraps into AnthropicError.
         response = None
@@ -225,6 +239,7 @@ class AnthropicClient:
             try:
                 response = sdk.messages.create(**call_kwargs)
             except Exception as e:
+                clear_frames_holding(self._sdk_key, e)
                 if attempt < self.retry and _is_retryable(e):
                     _log.warning(
                         "anthropic_retry",
@@ -325,10 +340,16 @@ class AnthropicClient:
                 should complete in single-digit seconds; if it doesn't,
                 something is worth knowing about.
         """
+        if not can_be_sent(self._sdk_key):
+            raise AnthropicError(
+                f"Anthropic preflight failed: {REFUSED_KEY}. Check ANTHROPIC_API_KEY.",
+                context={"preflight": True},
+            )
         sdk = self._client.with_options(timeout=_sdk_timeout(timeout))
         try:
             sdk.models.list()
         except Exception as e:
+            clear_frames_holding(self._sdk_key, e)
             raise AnthropicError(
                 f"Anthropic preflight failed: {e}. "
                 "Most likely ANTHROPIC_API_KEY is missing, expired, or "
@@ -364,14 +385,17 @@ def get_client(
     instance.
     """
     global _client
-    if _client is None:
-        _client = new_client(
-            api_key=api_key,
-            model=model,
-            request_timeout=request_timeout,
-            retry=retry,
-        )
-    return _client
+    try:
+        if _client is None:
+            _client = new_client(
+                api_key=api_key,
+                model=model,
+                request_timeout=request_timeout,
+                retry=retry,
+            )
+        return _client
+    finally:
+        del api_key  # the traceback of a failure includes this frame
 
 
 def new_client(
@@ -388,19 +412,22 @@ def new_client(
     (directly, or via per-backend ``client_kwargs`` in the model router)
     when different agents need differently-tuned clients in one process.
     """
-    resolved_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-    if not resolved_key:
+    api_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    if not api_key:
         raise AnthropicError(
             "AnthropicClient requires ANTHROPIC_API_KEY env var or explicit api_key= argument."
         )
-    return AnthropicClient(
-        api_key=resolved_key,
-        model=model or os.environ.get("ANTHROPIC_MODEL") or None,
-        request_timeout=resolve_int(
-            request_timeout, "REQUEST_TIMEOUT", default=DEFAULT_TIMEOUT_SECONDS
-        ),
-        retry=retry,
-    )
+    try:
+        return AnthropicClient(
+            api_key=api_key,
+            model=model or os.environ.get("ANTHROPIC_MODEL") or None,
+            request_timeout=resolve_int(
+                request_timeout, "REQUEST_TIMEOUT", default=DEFAULT_TIMEOUT_SECONDS
+            ),
+            retry=retry,
+        )
+    finally:
+        del api_key  # the traceback of a failure includes this frame
 
 
 def reset_client() -> None:

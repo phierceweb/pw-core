@@ -60,7 +60,7 @@ pip install 'pw-core[llm]'           # + LLM clients (includes [validate])
 pip install 'pw-core[full,postgres]' # the whole app framework
 ```
 
-pw-core follows semantic versioning from 1.0: pin `~=1.0` (`pip install "pw-core[llm]~=1.0"`) to take fixes and additive releases and stay below 2.0. The stable surface is what the [module index](https://github.com/phierceweb/pw-core/blob/main/src/pw_core/docs/modules.md) documents; [CONTRIBUTING.md](https://github.com/phierceweb/pw-core/blob/main/CONTRIBUTING.md#versioning--deprecations) has the policy. To track unreleased work, install from git instead — `main` is the development line and may contain work between releases:
+pw-core follows semantic versioning from 1.0: pin `~=1.0` (`pip install "pw-core[llm]~=1.0"`) to take every 1.x release and stay below 2.0. The stable surface is what the [module index](https://github.com/phierceweb/pw-core/blob/main/src/pw_core/docs/modules.md) documents; [CONTRIBUTING.md](https://github.com/phierceweb/pw-core/blob/main/CONTRIBUTING.md#versioning--deprecations) has the policy. To track unreleased work, install from git instead — `main` is the development line and may contain work between releases:
 
 ```bash
 pip install "pw-core[llm] @ git+https://github.com/phierceweb/pw-core.git@main"
