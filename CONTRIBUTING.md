@@ -50,6 +50,15 @@ wrapper `bin/new-consumer` scaffolds into consumer projects; `bin/run` here runs
 any `.venv/bin` executable, while the scaffolded one starts the project's own CLI
 or app. With the venv activated the bare `pytest` / `ruff` commands work too.
 
+A change to the jobs pages' script (`pw_jobs/live_script.html`) also needs the browser
+tests, which the default run leaves out (CI runs them in the `e2e` job):
+
+```bash
+bin/run pip install --group e2e          # pytest-playwright; needs pip 25.1 or newer
+bin/run playwright install chromium
+bin/test tests/e2e -m e2e
+```
+
 And hold the change to these standards:
 
 - **Tests travel with code.** New behavior needs tests; a bug fix needs a

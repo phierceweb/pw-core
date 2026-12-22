@@ -20,8 +20,6 @@ Usage::
 
 from __future__ import annotations
 
-import math
-import random
 import time
 from typing import Any
 
@@ -32,12 +30,27 @@ except ImportError as e:  # pragma: no cover - exercised by bare-install CI
 
     raise extra_import_error("llm", "httpx", feature="pw_core.clients.openrouter") from e
 
-from pw_foundation.exceptions import ClientError
+from pw_foundation.exceptions import ClientError as ClientError
 from pw_foundation.log import get_logger
 from pw_core.clients._auth_header import send_with_key
 from pw_core.clients._httpx_sent import POST_ERRORS, was_sent
 from pw_core.clients._httpx_timeout import fired_after, httpx_timeout
-from pw_core.pricing import estimate_cost
+from pw_core.clients._openrouter_errors import OpenRouterError as OpenRouterError
+from pw_core.clients._openrouter_preflight import check_connection
+from pw_core.clients._openrouter_reply import decode_reply, read_completion
+from pw_core.clients._openrouter_request import (
+    _CONNECT_TIMEOUT_ENV_VAR as _CONNECT_TIMEOUT_ENV_VAR,
+    build_body,
+)
+from pw_core.clients._openrouter_retry import (
+    _RETRY_AFTER_CAP_SECONDS as _RETRY_AFTER_CAP_SECONDS,
+    _RETRY_BACKOFF_SECONDS as _RETRY_BACKOFF_SECONDS,
+    _RETRY_JITTER_FRACTION as _RETRY_JITTER_FRACTION,
+    _RETRYABLE_ERRORS as _RETRYABLE_ERRORS,
+    _RETRYABLE_STATUS_CODES as _RETRYABLE_STATUS_CODES,
+    _retry_delay as _retry_delay,
+)
+from pw_core.pricing import estimate_cost as estimate_cost
 
 _log = get_logger(__name__)
 
@@ -46,42 +59,6 @@ _log = get_logger(__name__)
 # per-request default. The whole point is to fail fast on a missing
 # API key or unreachable host.
 DEFAULT_PREFLIGHT_TIMEOUT_SECONDS = 30
-
-# Status codes that indicate a transient failure worth retrying. 429
-# is rate-limit (transient by design); 5xx is server-side. 4xx other
-# than 429 are caller errors (bad request, auth, missing scope) that
-# will deterministically fail every retry — don't burn API budget.
-_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-
-# A failure to connect: nothing was sent, and another try can succeed.
-_RETRYABLE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-
-# Jitter keeps parallel workers from re-hitting a saturated rate-limit
-# window in lockstep.
-_RETRY_AFTER_CAP_SECONDS = 30.0
-_RETRY_BACKOFF_SECONDS = 0.5
-_RETRY_JITTER_FRACTION = 0.25
-_CONNECT_TIMEOUT_ENV_VAR = "OPENROUTER_CONNECT_TIMEOUT_S"
-
-
-class OpenRouterError(ClientError):
-    """OpenRouter API call failed."""
-
-
-def _retry_delay(attempt: int, retry_after: str | None = None) -> float:
-    """Seconds to wait before the next attempt — the server's ``Retry-After``
-    (capped) when it's a sane number, else jittered backoff."""
-    if retry_after:
-        try:
-            value = float(retry_after)
-        except (TypeError, ValueError):
-            pass
-        else:
-            # time.sleep rejects a negative or NaN argument.
-            if not math.isnan(value):
-                return max(0.0, min(value, _RETRY_AFTER_CAP_SECONDS))
-    base = _RETRY_BACKOFF_SECONDS * (attempt + 1)
-    return base + random.uniform(0.0, base * _RETRY_JITTER_FRACTION)
 
 
 class OpenRouterClient:
@@ -147,24 +124,16 @@ class OpenRouterClient:
             cache_write_tokens, reasoning_tokens, cost_usd, duration_ms,
             system_fingerprint.
         """
-        body: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "top_p": top_p,
-        }
-        if response_format:
-            body["response_format"] = response_format
-        body.update(kwargs)
-
-        # Merge provider ignore list
-        if self.provider_ignore:
-            prov = dict(body.get("provider") or {})
-            prior = list(prov.get("ignore") or [])
-            merged = list(dict.fromkeys(prior + self.provider_ignore))
-            prov["ignore"] = merged
-            body["provider"] = prov
+        body = build_body(
+            messages,
+            model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            response_format=response_format,
+            extra=kwargs,
+            provider_ignore=self.provider_ignore,
+        )
 
         req_timeout = timeout or self.request_timeout
 
@@ -238,87 +207,9 @@ class OpenRouterClient:
                 context={"model": model, "retry": self.retry},
             )
 
-        if resp.status_code != 200:
-            raise OpenRouterError(
-                f"OpenRouter {resp.status_code}: {resp.text[:500]}",
-                context={"model": model, "status_code": resp.status_code},
-            )
-
-        try:
-            data = resp.json()
-        except ValueError as e:
-            raise OpenRouterError(
-                "OpenRouter returned a body that is not JSON",
-                context={
-                    "model": model,
-                    "attempts": attempt + 1,
-                    "sent": True,
-                    # Not resp.text, which raises for a charset that cannot decode the body.
-                    "body_head": resp.content[:200].decode("utf-8", "replace"),
-                },
-                cause=e,
-            )
-
-        if "error" in data:
-            raise OpenRouterError(
-                f"OpenRouter error: {data['error']}",
-                context={"model": model},
-            )
-
-        choices = data.get("choices") or []
-        if not choices:
-            raise OpenRouterError(
-                "OpenRouter returned no choices",
-                context={"model": model, "body_head": resp.text[:200]},
-            )
-        choice = choices[0]
-        raw_content = (choice.get("message") or {}).get("content")
-        content = raw_content if isinstance(raw_content, str) else ""
-        finish_reason = choice.get("finish_reason")
-        usage_raw = data.get("usage") or {}
-        prompt_details = usage_raw.get("prompt_tokens_details") or {}
-        completion_details = usage_raw.get("completion_tokens_details") or {}
-
-        # Prefer OpenRouter's server-reported cost; fall back to a local
-        # estimate only when a route doesn't surface one.
-        server_cost = usage_raw.get("cost")
-
-        cache_read = int(
-            usage_raw.get("cache_read_tokens") or prompt_details.get("cached_tokens") or 0
-        )
-        cache_write = int(
-            usage_raw.get("cache_write_tokens") or usage_raw.get("cache_creation_input_tokens") or 0
-        )
-        # OpenAI counts cached input here; pw-core's contract is uncached.
-        prompt_tokens = max(0, int(usage_raw.get("prompt_tokens", 0) or 0) - cache_read)
-        completion_tokens = int(usage_raw.get("completion_tokens", 0) or 0)
-        usage = {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "cache_read_tokens": cache_read,
-            "cache_write_tokens": cache_write,
-            "reasoning_tokens": (
-                usage_raw.get("reasoning_tokens") or completion_details.get("reasoning_tokens") or 0
-            ),
-            "cost_usd": (
-                server_cost
-                if server_cost is not None
-                # Price the recorded split, so cost_usd is reproducible from it.
-                else estimate_cost(
-                    "openrouter",
-                    model,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cache_read_tokens=cache_read,
-                    cache_write_tokens=cache_write,
-                )
-            ),
-            "duration_ms": elapsed_ms,
-            "system_fingerprint": data.get("system_fingerprint"),
-            "finish_reason": finish_reason,
-        }
-
-        if finish_reason == "length":
+        data = decode_reply(resp, model=model, attempts=attempt + 1)
+        content, usage = read_completion(data, model=model, elapsed_ms=elapsed_ms)
+        if usage["finish_reason"] == "length":
             _log.warning(
                 "openrouter_truncated",
                 model=model,
@@ -351,48 +242,7 @@ class OpenRouterClient:
                 should complete in single-digit seconds; if it doesn't,
                 something is worth knowing about.
         """
-        url = f"{self.base_url}/models"
-        try:
-            resp = send_with_key(
-                httpx.get,
-                url,
-                headers=self._headers(),
-                key_header="Authorization",
-                timeout=httpx_timeout(timeout, env_var=_CONNECT_TIMEOUT_ENV_VAR),
-            )
-        except httpx.TimeoutException as e:
-            raise OpenRouterError(
-                f"OpenRouter preflight timed out after {timeout}s — "
-                f"check network connectivity to {self.base_url}. "
-                f"Underlying: {e}",
-                context={"preflight": True, "timeout": timeout},
-            )
-        except httpx.HTTPError as e:
-            raise OpenRouterError(
-                f"OpenRouter preflight failed: {e}. Check network connectivity to {self.base_url}.",
-                context={"preflight": True},
-                cause=e,
-            )
-        if resp.status_code == 401 or resp.status_code == 403:
-            raise OpenRouterError(
-                f"OpenRouter preflight returned {resp.status_code}. "
-                "Most likely OPENROUTER_API_KEY is missing, expired, or "
-                "doesn't have access to this base URL.",
-                context={
-                    "preflight": True,
-                    "status_code": resp.status_code,
-                    "body_head": resp.text[:200],
-                },
-            )
-        if resp.status_code != 200:
-            raise OpenRouterError(
-                f"OpenRouter preflight returned {resp.status_code}: {resp.text[:500]}",
-                context={
-                    "preflight": True,
-                    "status_code": resp.status_code,
-                    "body_head": resp.text[:200],
-                },
-            )
+        resp = check_connection(self, timeout=timeout)
         _log.info(
             "openrouter_preflight_ok",
             base_url=self.base_url,

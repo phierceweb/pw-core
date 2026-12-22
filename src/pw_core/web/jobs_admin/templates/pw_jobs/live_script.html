@@ -3,7 +3,7 @@
   const root = document.currentScript.closest(".pw-jobs");
   const findRegion = (el) => el.querySelector("[data-pw-jobs-live]");
   const scrollBoxes = (el) => el.querySelectorAll("[data-pw-jobs-scroll]");
-  let last = findRegion(root).outerHTML;
+  let last = findRegion(root)?.outerHTML;
 
   function localTimes(el) {
     for (const t of el.querySelectorAll("time[datetime]")) {
@@ -30,7 +30,7 @@
   }
 
   async function poll() {
-    if (findRegion(root).dataset.pwJobsLive !== "yes") return;
+    if (findRegion(root)?.dataset.pwJobsLive !== "yes") return;
     try {
       const url = new URL(location.href);
       url.searchParams.set("partial", "1");

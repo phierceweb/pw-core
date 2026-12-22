@@ -2,6 +2,15 @@
 
 Notable changes to pw-core, newest first.
 
+## v1.3.0 — 2026-12-22
+
+### Changed
+- Requires pw-foundation 1.2.
+
+### Fixed
+- The jobs admin pages work when an overriding `pw_jobs/list_live.html` or `pw_jobs/detail_live.html` has no
+  `data-pw-jobs-live` element: cancel and local times run, and the page does not poll. The script stopped at load.
+
 ## v1.2.0 — 2026-12-19
 
 ### Added

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pw-core"
-version = "1.2.0"
+version = "1.3.0"
 description = "Python foundation for LLM apps whose prompts and spend you can see — versioned prompts, every call recorded and replayable, budgets, evals, and resumable jobs on one schema; opt-in LLM, database, and FastAPI layers"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -41,7 +41,7 @@ dependencies = [
     # (model router, prompts, versioned config). Everything else — LLM clients and
     # anti-slop guards, HTTP, CLI scaffolding, database, web, jobs, eval — lives behind
     # opt-in extras; see docs/INSTALLATION.md for the matrix.
-    "pw-foundation~=1.1",
+    "pw-foundation~=1.2",
     "pyyaml>=6.0.2",
 ]
 
@@ -232,6 +232,10 @@ test-containers = [
     "testcontainers[mysql]>=4.15",
 ]
 
+# Not published in the wheel's metadata, unlike an extra. Needs pip 25.1 or newer.
+[dependency-groups]
+e2e = ["pytest-playwright>=0.7"]
+
 [project.urls]
 Homepage = "https://phierceweb.com/projects/pw-core/"
 Documentation = "https://github.com/phierceweb/pw-core/blob/main/src/pw_core/docs/modules.md"
@@ -258,6 +262,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]   # don't collect templates/consumer-*/tests/ (they hold __PKG__ tokens)
 pythonpath = ["."]
+# Browser tests run on request: `pytest -m e2e`, after `pip install --group e2e` and
+# `playwright install chromium`.
+markers = ["e2e: browser tests of the jobs pages (pytest -m e2e)"]
+addopts = "-m 'not e2e'"
 
 # ---------------------------------------------------------------------------
 # Type-check config — mypy
