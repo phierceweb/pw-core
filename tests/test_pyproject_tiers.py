@@ -58,6 +58,20 @@ def test_base_dependencies_are_foundation_only() -> None:
     )
 
 
+# tests/test_foundation_floor.py fails on anything older.
+_FOUNDATION_FLOOR = (1, 3)
+
+
+def test_pw_foundation_requirement_is_not_below_the_floor() -> None:
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    (line,) = [d for d in _meta()["project"]["dependencies"] if _dist_name(d) == "pw-foundation"]
+    (spec,) = Requirement(line).specifier
+    assert spec.operator == "~=", line
+    assert Version(spec.version).release >= _FOUNDATION_FLOOR, line
+
+
 def _extra(name: str) -> list[str]:
     return _meta()["project"]["optional-dependencies"][name]
 

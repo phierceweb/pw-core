@@ -27,6 +27,7 @@ Set via environment variables or pass explicitly to `get_client()`:
 | `APP_NAME` | `""` | Sent as `X-Title` header |
 | `APP_URL` | `""` | Sent as `HTTP-Referer` header |
 | `OPENROUTER_PROVIDER_IGNORE` | `""` | Comma-separated providers to exclude |
+| `OPENROUTER_DATA_COLLECTION` | `""` | `allow` or `deny`: the provider [data policy](#data-policy). Environment only, no argument |
 | `REQUEST_TIMEOUT` | `120` | Per-request socket timeout (seconds) |
 | `OPENROUTER_CONNECT_TIMEOUT_S` | `10` | Seconds allowed to connect, within the request timeout; `0` or less = no separate bound |
 
@@ -112,6 +113,24 @@ client = OpenRouterClient(
 ```
 
 The ignore list is merged with any per-request `provider` config passed in `**kwargs`.
+
+### Data policy
+
+```bash
+# In .env
+OPENROUTER_DATA_COLLECTION=deny
+```
+
+`deny` asks OpenRouter to route only to providers that do not collect request data; `allow` sends its default by name. Unset, nothing is sent. The value goes into every chat request as `provider.data_collection`, unless the call's own `provider` argument, or a `provider` in `model_router.yaml`, carries one:
+
+```python
+client.chat(messages, model, provider={"data_collection": "allow"})
+```
+
+- It is read when a client is built, one you construct yourself included. Any other value raises `ConfigurationError` there, before any request.
+- With `deny`, OpenRouter refuses a model that no such provider serves, and `chat()` raises `OpenRouterError`. `preflight()` cannot tell beforehand.
+- With `fallback: true` on an agent, the [model router](model-router.md) can send the messages to the next backend, where this setting does not apply: after a refusal in `call_with_fallback`, and whenever a bad value keeps the OpenRouter client from being built, which it logs as `router_backend_unavailable`.
+- A reply already in the [response cache](llm-cache.md) is served whatever the policy is now.
 
 ## Preflight check
 

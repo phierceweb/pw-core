@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run the tests against a throwaway Postgres database: created here, handed to pytest as
+# PW_TEST_DATABASE_URL, dropped afterwards even when a test fails. A database already named
+# $DB is dropped first. Tests reach it through pw-core's pw_engine fixture, which needs
+# `pytest_plugins = ["pw_core.testing.db_fixtures"]` in tests/conftest.py.
+#
+#   bin/test-pg                          # whole suite
+#   bin/test-pg tests/test_smoke.py -q
+set -uo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DB="${__ENV___TEST_DB:-__PKG___test}"
+ROLE="${__ENV___TEST_USER:-__PKG__}"
+URL="postgresql+psycopg://${ROLE}@localhost/${DB}"
+
+cleanup() { dropdb --if-exists "$DB" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+dropdb --if-exists "$DB" >/dev/null 2>&1 || true
+createdb -O "$ROLE" "$DB" || { echo "createdb failed (is Postgres running? does role '$ROLE' exist? createuser $ROLE)" >&2; exit 1; }
+
+echo "==> pytest against $URL"
+PW_TEST_DATABASE_URL="$URL" "$DIR/bin/test" "$@"

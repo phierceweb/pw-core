@@ -58,7 +58,7 @@ For `url_path_for`, the routes are named, in order, `jobs_admin_jobs_list`, `job
 
 ## What the pages show
 
-**Live updates.** While a job on the page is `pending` or `running`, the page fetches its own URL with `partial=1` every 2 seconds and swaps the region when the HTML changed. Status, progress, the failure block, steps and events all update in place. Polling stops when nothing on the page is live; a `partial` job can resume but nothing is running, so it is not polled. The list does not pick up jobs created while it is idle — reload it.
+**Live updates.** While a job on the page is `pending` or `running`, the page fetches its own URL with `partial=1` every 2 seconds and swaps the region when the HTML changed. Status, progress, the failure block, steps and events all update in place. Polling stops when nothing on the page is live; a `partial` job can resume but nothing is running, so it is not polled. A poll answered 401, 403 or 404 also stops it, until the page is reloaded, and a line at the top of the page says so with the status. Any other failure is retried at the next poll: another status, a network error, or no complete reply within 30 seconds. The list does not pick up jobs created while it is idle — reload it.
 
 **Why a job failed.** The detail page's failure block says, in this order:
 
@@ -82,6 +82,8 @@ job.transition("failed", error=f"{failed} item(s) failed")
 ## Cancel semantics
 
 Cancel is soft: the row transitions to `canceled` (a `canceled` event is recorded); an already-terminal job returns **409** — the UI treats that as "refresh state", not an error. An unknown id returns **404**, as in [llm-admin](llm-admin.md), and `terminate_hook` is not called for it; the default reason is `canceled from web`. When `terminate_hook` is provided it is invoked *first*, so subprocess-mode consumers (see [jobs-runtime](jobs-runtime.md)) also kill the process; the runtime's canceled-check keeps the two paths from fighting over the terminal state. Thread-mode consumers pass no hook — their in-flight step finishes and the worker exits on its next transition.
+
+When the cancel request fails, the page is not reloaded and a browser dialog says which status the server answered, or that no answer came: a network error, or 30 seconds without a reply. The job may have been canceled all the same. While a request is pending, pressing Cancel does nothing; pressing it after a failure sends a new request, so `terminate_hook` can be called for a job it has already stopped.
 
 ## Customization
 
@@ -118,7 +120,7 @@ These names are stable through 1.x:
 |---|---|
 | `pw_jobs/list_body.html`, `pw_jobs/detail_body.html` | The page bodies: the `.pw-jobs` wrapper, the live region, and the script that polls and converts times. |
 | `pw_jobs/styles.html` | One `<style>` block. Every rule is scoped under `.pw-jobs`, so it cannot restyle your layout. Leave it out to style the classes yourself. |
-| `pw-jobs`, `badge`, `b-<status>` | Classes: the wrapper, a status badge, and the badge's status (`b-failed`, `b-running`, …). |
+| `pw-jobs`, `badge`, `b-<status>`, `notice` | Classes: the wrapper, a status badge, the badge's status (`b-failed`, `b-running`, …), and the line that says live updates have stopped. The line sticks to the top of the window; under a sticky header of your own, set its `top` to the header's height. |
 
 ### Your own page
 

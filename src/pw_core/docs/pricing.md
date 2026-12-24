@@ -19,7 +19,7 @@ cost = estimate_cost(
 
 ## Resolution
 
-- **Prefix match.** The model id is matched against the provider's table by prefix; the first match (insertion order) wins, so specific prefixes come first: `claude-opus-4-7` resolves to its own entry, `claude-opus-4-1-20250805` to `claude-opus-4`. A prefix matches the id as written or with its dots read as dashes, so the dotted `claude-opus-4.5` matches `claude-opus-4-5`.
+- **Prefix match.** The model id is matched against the provider's table by prefix; the first match (insertion order) wins, so specific prefixes come first: `claude-opus-4-7` resolves to its own entry, `claude-opus-4-1-20250805` to `claude-opus-4`. A new point release with no entry yet is priced the same way, at its shorter name's rates and without a warning; register its rates until the table has them. A prefix matches the id as written or with its dots read as dashes, so the dotted `claude-opus-4.5` matches `claude-opus-4-5`.
 - **Namespaced ids.** An OpenRouter-style `anthropic/claude-opus-4-7` is split on `/` and priced against the underlying provider's table — so `estimate_cost("openrouter", "anthropic/claude-...")` works.
 - **Provider with no table of its own** — including an empty or unrecognised `provider` — is searched against every table instead. A provider that *has* a table, including the deliberately empty `openai` and `google`, is never widened.
 - **Unknown model → `0.0`**, with a one-shot `pricing_unknown_model` log warning per `provider:model` per process. Treat `0.0` as "unpriced", not "free".

@@ -4,6 +4,20 @@
   const findRegion = (el) => el.querySelector("[data-pw-jobs-live]");
   const scrollBoxes = (el) => el.querySelectorAll("[data-pw-jobs-scroll]");
   let last = findRegion(root)?.outerHTML;
+  let canceling = false;
+
+  // In the page before it says anything, so that a screen reader announces its text.
+  const notice = document.createElement("div");
+  notice.setAttribute("role", "status");
+  notice.dataset.pwJobsNotice = "";
+  root.prepend(notice);
+
+  // setTimeout and not AbortSignal.timeout(), which the browser tests' clock does not drive.
+  function thirtySeconds() {
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), 30000);
+    return limit.signal;
+  }
 
   function localTimes(el) {
     for (const t of el.querySelectorAll("time[datetime]")) {
@@ -34,7 +48,12 @@
     try {
       const url = new URL(location.href);
       url.searchParams.set("partial", "1");
-      const r = await fetch(url, { cache: "no-store" });
+      const r = await fetch(url, { cache: "no-store", signal: thirtySeconds() });
+      if ([401, 403, 404].includes(r.status)) {
+        notice.textContent = `Live updates stopped: the server answered ${r.status}. Reload the page.`;
+        notice.className = "notice";
+        return;
+      }
       if (r.ok) swap(await r.text());
     } catch (e) { /* transient — keep polling */ }
     setTimeout(poll, 2000);
@@ -42,14 +61,22 @@
 
   root.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-pw-jobs-cancel]");
-    if (!button || !confirm("Cancel this job?")) return;
-    await fetch(button.dataset.pwJobsCancel, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: "canceled from web" }),
-    });
-    // 409 = already terminal; either way, refresh state.
-    location.reload();
+    if (!button || canceling || !confirm("Cancel this job?")) return;
+    canceling = true;
+    try {
+      const r = await fetch(button.dataset.pwJobsCancel, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "canceled from web" }),
+        signal: thirtySeconds(),
+      });
+      // 409 = already terminal: refresh state, as after a cancel.
+      if (r.ok || r.status === 409) location.reload();
+      else alert(`The cancel request failed: the server answered ${r.status}.`);
+    } catch (e) {
+      alert("The cancel request got no answer from the server.");
+    }
+    canceling = false;
   });
 
   localTimes(root);

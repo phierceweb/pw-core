@@ -47,6 +47,7 @@ These are read directly from the environment by framework modules — not declar
 | `BUDGET_ENFORCEMENT_DISABLED` | *unset* | `pw_core.budget` | When `true`, `check_budget()` short-circuits to always-pass (incident kill-switch) |
 | `ANTHROPIC_CONNECT_TIMEOUT_S` | `10` | `pw_core.clients.anthropic` | Seconds allowed to connect, within the request timeout; `0` or less = no separate bound |
 | `OPENROUTER_CONNECT_TIMEOUT_S` | `10` | `pw_core.clients.openrouter` | The same bound for the OpenRouter client |
+| `OPENROUTER_DATA_COLLECTION` | *unset* | `pw_core.clients.openrouter` | `allow` or `deny`: the provider data policy sent with each chat request ([openrouter](openrouter.md#data-policy)) |
 | `BRAVE_CONNECT_TIMEOUT_S` | `10` | `pw_core.clients.brave` | The same bound for the Brave Search client |
 
 ## Framework `PW_*` env vars

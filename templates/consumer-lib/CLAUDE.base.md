@@ -21,7 +21,7 @@ docs-sync and plans rules. `.claude/rules` and `.cursor/rules` point at them.
 
 ## The framework
 
-**pw-foundation** (`pw_foundation.*`), declared in `pyproject.toml` as `pw-foundation~=1.0` —
+**pw-foundation** (`pw_foundation.*`), declared in `pyproject.toml` —
 logging, exceptions, the config base and env resolvers, pure utils (dates, ids, hashing, json,
 yaml, slugify, throttle), `Service`, parallel helpers, output reporters, and the `pw-guards` /
 `pw-doctor` / `pw-setup` tools. Module index:

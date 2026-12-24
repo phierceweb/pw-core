@@ -45,6 +45,7 @@ def _no_unsubstituted_tokens(root: Path) -> None:
             assert "__DEPS__" not in text, f"unsubstituted __DEPS__ in {f}"
             assert "__SIBLINGS__" not in text, f"unsubstituted __SIBLINGS__ in {f}"
             assert "__DOCS_LINKS__" not in text, f"unsubstituted __DOCS_LINKS__ in {f}"
+            assert "__ENV__" not in text, f"unsubstituted __ENV__ in {f}"
 
 
 @pytest.mark.parametrize("layout,extras_token", [("lib", "pw-core[cli]"), ("app", "pw-core[full]")])
@@ -108,7 +109,9 @@ def _fake_template_root(tmp_path: Path) -> Path:
     (tpl / "src" / "__PKG__").mkdir(parents=True)
     (tpl / "src" / "__PKG__" / "cli.py").write_text("PKG = '__PKG__'\n")
     (tpl / "pyproject.toml").write_text('name = "__NAME__"\n')
-    (root / "pyproject.toml").write_text('[project]\nname = "pw-core"\nversion = "0.0.0"\n')
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "pw-core"\nversion = "0.0.0"\ndependencies = ["pw-foundation~=0.0"]\n'
+    )
     for cache in (".ruff_cache", ".pytest_cache", ".mypy_cache", "__pycache__"):
         d = tpl / "src" / "__PKG__" / cache
         d.mkdir()
@@ -232,17 +235,53 @@ def _deps(project: Path) -> list[str]:
     return tomllib.loads((project / "pyproject.toml").read_text())["project"]["dependencies"]
 
 
-def test_base_only_scaffold_pins_only_pw_foundation(tmp_path):
-    _run(["my-tool", "--layout", "lib", "--base-only", "--dest", str(tmp_path)])
-    assert _deps(tmp_path / "my-tool") == ["pw-foundation~=1.0"]
+@pytest.fixture
+def lone_checkout(tmp_path, monkeypatch):
+    """The generator in a pw-core 7.5.1 checkout that requires pw-foundation 7.3, with none beside it."""
+    root = tmp_path / "workspace" / "pw-core"
+    root.mkdir(parents=True)
+    (root / "templates").symlink_to(PW_ROOT / "templates")
+    (root / "pyproject.toml").write_text(
+        '[project]\nversion = "7.5.1"\ndependencies = ["pyyaml>=6.0.2", "pw-foundation~=7.3"]\n'
+    )
+    gen = _load_generator()
+    monkeypatch.setattr(gen, "PW_ROOT", root)
+    return gen
 
 
-def test_default_lib_scaffold_pins_both_packages(tmp_path):
-    _run(["my-tool", "--layout", "lib", "--dest", str(tmp_path)])
-    assert _deps(tmp_path / "my-tool") == [
-        "pw-foundation~=1.0",
-        f"pw-core[cli]~={_compatible_pin()}",
-    ]
+def test_base_only_scaffold_pins_only_pw_foundation(tmp_path, lone_checkout):
+    lone_checkout.main(["my-tool", "--layout", "lib", "--base-only", "--dest", str(tmp_path)])
+    assert _deps(tmp_path / "my-tool") == ["pw-foundation~=7.3"]
+
+
+def test_default_lib_scaffold_pins_both_packages(tmp_path, lone_checkout):
+    lone_checkout.main(["my-tool", "--layout", "lib", "--dest", str(tmp_path)])
+    assert _deps(tmp_path / "my-tool") == ["pw-foundation~=7.3", "pw-core[cli]~=7.5"]
+
+
+def test_pw_foundation_checkout_beside_pw_core_sets_the_pin(tmp_path, lone_checkout):
+    """bin/setup installs that checkout, so its minor wins over the one pw-core requires."""
+    sibling = lone_checkout.PW_ROOT.parent / "pw-foundation"
+    sibling.mkdir()
+    (sibling / "pyproject.toml").write_text('[project]\nversion = "7.4.2"\n')
+    lone_checkout.main(["my-tool", "--layout", "lib", "--dest", str(tmp_path)])
+    assert _deps(tmp_path / "my-tool") == ["pw-foundation~=7.4", "pw-core[cli]~=7.5"]
+
+
+@pytest.mark.parametrize("argv", [["lib"], ["app"], ["lib", "--base-only"]])
+def test_scaffold_quotes_no_pin_but_its_own(tmp_path, lone_checkout, argv):
+    """A pin written into a template's prose stays behind when the generated one moves."""
+    lone_checkout.main(["demo", "--layout", *argv, "--dest", str(tmp_path)])
+    proj = tmp_path / "demo"
+    quoted = {
+        pin
+        for f in proj.rglob("*")
+        if f.is_file()
+        for pin in re.findall(
+            r"pw-(?:foundation|core)\S*?\s*~=\s*\d+\.\d+", f.read_text(errors="ignore")
+        )
+    }
+    assert quoted == set(_deps(proj))
 
 
 def test_base_only_is_for_the_lib_layout(tmp_path):
@@ -412,3 +451,125 @@ def test_scaffold_setup_prefers_sibling_checkouts_and_leaves_wiring_to_pw_setup(
     assert 'rm -rf "' not in setup and "ln -s" not in setup  # no hand-rolled wiring beside pw-setup
     ignored = (proj / ".gitignore").read_text().splitlines()
     assert [line for line in ignored if line.startswith("docs/")] == [f"docs/{s}" for s in siblings]
+
+
+def _files(proj: Path) -> dict[str, str]:
+    return {str(f.relative_to(proj)): f.read_text() for f in proj.rglob("*") if f.is_file()}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["lib", "--extras", "cli,db,postgres"],
+        ["lib", "--extras", "cli, postgres"],
+        ["app", "--extras", "full,postgres"],
+    ],
+)
+def test_postgres_extra_stamps_the_postgres_test_runner(tmp_path, argv):
+    _run(["my-tool", "--layout", *argv, "--dest", str(tmp_path)])
+    proj = tmp_path / "my-tool"
+    script = proj / "bin" / "test-pg"
+    assert os.access(script, os.X_OK)
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    _no_unsubstituted_tokens(proj)
+    text = script.read_text()
+    assert 'DB="${MY_TOOL_TEST_DB:-my_tool_test}"' in text
+    assert 'ROLE="${MY_TOOL_TEST_USER:-my_tool}"' in text
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["lib"],
+        ["app"],
+        ["lib", "--extras", "cli,db"],
+        ["lib", "--extras", "postgresql"],
+        ["lib", "--extras", "cli,not-postgres"],
+        ["lib", "--base-only", "--extras", "postgres"],
+    ],
+)
+def test_no_postgres_extra_no_postgres_test_runner(tmp_path, argv):
+    _run(["my-tool", "--layout", *argv, "--dest", str(tmp_path)])
+    assert (tmp_path / "my-tool" / "bin" / "test").is_file()
+    assert not (tmp_path / "my-tool" / "bin" / "test-pg").exists()
+
+
+@pytest.mark.parametrize(("layout", "extras"), [("lib", "cli,db"), ("app", "full")])
+def test_postgres_extra_adds_that_one_file(tmp_path, layout, extras):
+    trees = []
+    for asked in (extras, f"{extras},postgres"):
+        dest = tmp_path / asked
+        _run(["my-tool", "--layout", layout, "--extras", asked, "--dest", str(dest)])
+        trees.append(_files(dest / "my-tool"))
+    without, with_pg = trees
+    assert with_pg.pop("bin/test-pg")
+    assert {
+        k: v.replace(f"[{extras},postgres]", f"[{extras}]") for k, v in with_pg.items()
+    } == without
+
+
+@pytest.fixture(params=[("lib", "cli,db"), ("app", "full")], ids=["lib", "app"])
+def pg_runner(request, tmp_path, monkeypatch):
+    """Run a scaffold's bin/test-pg with stand-in tools; return the process and what each was called with."""
+    layout, extras = request.param
+    _run(["my-tool", "--layout", layout, "--extras", f"{extras},postgres", "--dest", str(tmp_path)])
+    proj, tools, log = tmp_path / "my-tool", tmp_path / "tools", tmp_path / "calls"
+    for name in ("createdb", "dropdb", "python"):
+        tool = (proj / ".venv" / "bin" if name == "python" else tools) / name
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        url = "$PW_TEST_DATABASE_URL" if name == "python" else ""
+        tool.write_text(
+            f'#!/bin/bash\nprintf "%s|" {name} "$@" {url} >> "{log}"\n'
+            f'echo >> "{log}"\nexit ${{{name}_exit:-0}}\n'
+        )
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    for name in ("MY_TOOL_TEST_DB", "MY_TOOL_TEST_USER", "BASH_ENV"):
+        monkeypatch.delenv(name, raising=False)
+
+    def run(*args: str, **env: str):
+        out = subprocess.run(
+            [str(proj / "bin" / "test-pg"), *args],
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+        )
+        return out, [line.rstrip("|").split("|") for line in log.read_text().splitlines()]
+
+    return run
+
+
+@pytest.mark.parametrize("status", ["0", "5"])
+def test_pg_runner_creates_tests_and_drops_its_own_database(pg_runner, status):
+    """A database the shell names for other work is never the one that is dropped or tested."""
+    out, calls = pg_runner(
+        "-k",
+        "a b",
+        python_exit=status,
+        PW_TEST_DATABASE_URL="sqlite:///mine.db",
+        PGDATABASE="mine",
+        PGUSER="me",
+    )
+    drop = ["dropdb", "--if-exists", "my_tool_test"]
+    url = "postgresql+psycopg://my_tool@localhost/my_tool_test"
+    assert calls == [
+        drop,
+        ["createdb", "-O", "my_tool", "my_tool_test"],
+        ["python", "-m", "pytest", "-k", "a b", url],
+        drop,
+    ]
+    assert out.returncode == int(status)
+
+
+def test_pg_runner_takes_other_names(pg_runner):
+    _, calls = pg_runner(MY_TOOL_TEST_DB="other_db", MY_TOOL_TEST_USER="other_role")
+    assert calls[1][-3:] == ["-O", "other_role", "other_db"]
+    assert calls[2][-1] == "postgresql+psycopg://other_role@localhost/other_db"
+    assert calls[0] == calls[3] and calls[0][-1] == "other_db"
+
+
+def test_pg_runner_stops_when_the_database_cannot_be_created(pg_runner):
+    out, calls = pg_runner(createdb_exit="1")
+    assert out.returncode == 1
+    assert "createuser my_tool" in out.stderr
+    assert "python" not in [call[0] for call in calls]

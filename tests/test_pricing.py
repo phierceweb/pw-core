@@ -226,10 +226,13 @@ def test_modelrates_cache_write_1h_defaults_none():
 
 # Published first-party rates per 1M tokens: input, output, cache read, 5m write, 1h write.
 _PUBLISHED = {
+    "claude-fable-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
+    "claude-mythos-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
     "claude-fable-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
     "claude-mythos-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
     "claude-fable-5": (10.0, 50.0, 1.0, 12.5, 20.0),
     "claude-mythos-5": (10.0, 50.0, 1.0, 12.5, 20.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.2, 5.0, 8.0),
     "claude-opus-5-5": (4.0, 20.0, 0.2, 5.0, 8.0),
     "claude-opus-5": (5.0, 25.0, 0.5, 6.25, 10.0),
     "claude-opus-4-8": (5.0, 25.0, 0.5, 6.25, 10.0),
@@ -238,6 +241,7 @@ _PUBLISHED = {
     "claude-opus-4-5-20251101": (5.0, 25.0, 0.5, 6.25, 10.0),
     "claude-opus-4-1-20250805": (15.0, 75.0, 1.5, 18.75, 30.0),
     "claude-opus-4-20250514": (15.0, 75.0, 1.5, 18.75, 30.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.1, 2.5, 4.0),
     "claude-sonnet-5-5": (2.0, 10.0, 0.1, 2.5, 4.0),
     "claude-sonnet-5": (2.0, 10.0, 0.2, 2.5, 4.0),
     "claude-sonnet-4-6": (3.0, 15.0, 0.3, 3.75, 6.0),
@@ -270,6 +274,11 @@ def test_builtin_rates_match_the_published_table(model, published):
 )
 def test_dotted_ids_price_like_their_dashed_form(dotted, dashed):
     assert get_rates("openrouter", dotted) == get_rates("anthropic", dashed)
+
+
+@pytest.mark.parametrize("model", ["claude-fable-5", "claude-mythos-5"])
+def test_a_date_after_5_is_not_read_as_5_2(model):
+    assert get_rates("openrouter", f"anthropic/{model}-20260609") == get_rates("anthropic", model)
 
 
 def test_a_registered_dotted_prefix_matches_as_written():

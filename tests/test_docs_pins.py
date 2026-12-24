@@ -314,14 +314,15 @@ def test_ruff_target_version_tracks_requires_python():
     )
 
 
-_BASE_PIN_THREE_COMPONENTS = re.compile(r"pw-foundation\s*~=\s*1\.0\.\d")
+_BASE_PIN_THREE_COMPONENTS = re.compile(r"pw-foundation\s*~=\s*\d+\.\d+\.\d")
 
 
-def test_base_pin_examples_use_two_components():
-    """``pw-foundation~=1.0`` admits every 1.x release; a third component
-    (``~=1.0.0``) would pin consumers to 1.0.x patches and miss them."""
+def test_base_pins_use_two_components():
+    """``pw-foundation~=1.2`` admits every later 1.x release; a third component
+    (``~=1.2.0``) would admit only 1.2.x patches. pw-core's own requirement counts:
+    ``bin/new-consumer`` can copy it into a new project."""
     offenders = []
-    for path in _pin_example_files():
+    for path in [ROOT / "pyproject.toml", *_pin_example_files()]:
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
             if _BASE_PIN_THREE_COMPONENTS.search(line):
                 offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {line.strip()}")

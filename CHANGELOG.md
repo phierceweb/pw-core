@@ -2,6 +2,22 @@
 
 Notable changes to pw-core, newest first.
 
+## v1.4.0 — 2026-12-23
+
+### Added
+- `bin/new-consumer` stamps `bin/test-pg`, which points the tests at a throwaway Postgres database, when
+  `postgres` is among the `--extras`.
+- Built-in prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2.
+- `OPENROUTER_DATA_COLLECTION` (`allow` or `deny`): the OpenRouter client sends it as the provider data policy.
+
+### Changed
+- Requires pw-foundation 1.3.
+- `bin/new-consumer` pins pw-foundation's current minor instead of `~=1.0`.
+- The jobs admin pages stop polling when a poll is answered 401, 403 or 404, and a line on the page says so.
+- The jobs admin pages give up on a poll that has no complete reply after 30 seconds and send the next one.
+- A cancel that fails on the job page is reported in a dialog; one with no reply is given up after 30 seconds, and
+  Cancel does nothing while one is pending.
+
 ## v1.3.0 — 2026-12-22
 
 ### Changed

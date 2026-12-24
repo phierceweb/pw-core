@@ -57,6 +57,12 @@ Table(
 
 
 @pytest.fixture(autouse=True)
+def _no_data_policy(monkeypatch):
+    """Every OpenRouter client reads this when it is built."""
+    monkeypatch.delenv("OPENROUTER_DATA_COLLECTION", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def pw_schema():
     """Schema for pw-core's own tests.
 

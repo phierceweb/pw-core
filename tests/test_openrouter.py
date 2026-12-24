@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import time
 from unittest.mock import MagicMock, patch
@@ -13,9 +14,10 @@ from pw_core.clients.openrouter import (
     OpenRouterClient,
     OpenRouterError,
     get_client,
+    new_client,
     reset_client,
 )
-from pw_foundation.exceptions import ClientError
+from pw_foundation.exceptions import ClientError, ConfigurationError
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +76,92 @@ class TestOpenRouterClientHeaders:
         client = OpenRouterClient(api_key="k", app_name="MyApp")
         h = client._headers()
         assert h["X-Title"] == "MyApp"
+
+
+class TestDataPolicy:
+    """``OPENROUTER_DATA_COLLECTION`` in the body a real client posts."""
+
+    VAR = "OPENROUTER_DATA_COLLECTION"
+
+    @pytest.fixture
+    def provider(self, monkeypatch):
+        """Send one chat through a client; return the body's ``provider``, or None without one."""
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+        post = MagicMock(return_value=reply)
+        monkeypatch.setattr("pw_core.clients.openrouter.httpx.post", post)
+
+        def send(client: OpenRouterClient, **kwargs):
+            client.chat([{"role": "user", "content": "Hi"}], "test/model", **kwargs)
+            return post.call_args.kwargs["json"].get("provider")
+
+        return send
+
+    @pytest.mark.parametrize(
+        ("value", "sent"),
+        [
+            ("deny", {"data_collection": "deny"}),
+            ("allow", {"data_collection": "allow"}),
+            (" Deny ", {"data_collection": "deny"}),
+            (None, None),
+            ("", None),
+            ("  ", None),
+        ],
+    )
+    def test_the_environment_sets_it(self, monkeypatch, provider, value, sent):
+        if value is not None:
+            monkeypatch.setenv(self.VAR, value)
+        client = OpenRouterClient(api_key="k")
+        assert provider(client) == sent
+        assert client.data_collection == (sent or {}).get("data_collection")
+
+    def test_it_joins_the_ignore_list(self, monkeypatch, provider):
+        monkeypatch.setenv(self.VAR, "deny")
+        client = OpenRouterClient(api_key="k", provider_ignore=["openai"])
+        assert provider(client) == {"data_collection": "deny", "ignore": ["openai"]}
+
+    @pytest.mark.parametrize(
+        ("own", "sent"),
+        [
+            ({"data_collection": "allow"}, {"data_collection": "allow"}),
+            ({"order": ["a"]}, {"order": ["a"], "data_collection": "deny"}),
+            ({"data_collection": None}, {"data_collection": "deny"}),
+            (None, {"data_collection": "deny"}),
+        ],
+    )
+    def test_a_call_keeps_its_own_provider_settings(self, monkeypatch, provider, own, sent):
+        monkeypatch.setenv(self.VAR, "deny")
+        before = copy.deepcopy(own)
+        assert provider(OpenRouterClient(api_key="k"), provider=own) == sent
+        assert own == before
+
+    @pytest.mark.parametrize("build", [new_client, get_client])
+    def test_the_factories_carry_it(self, monkeypatch, provider, build):
+        monkeypatch.setenv(self.VAR, "deny")
+        assert provider(build(api_key="k")) == {"data_collection": "deny"}
+
+    def test_it_is_fixed_when_the_client_is_built(self, monkeypatch, provider):
+        monkeypatch.setenv(self.VAR, "deny")
+        client = OpenRouterClient(api_key="k")
+        monkeypatch.delenv(self.VAR)
+        assert provider(client) == {"data_collection": "deny"}
+
+    @pytest.mark.parametrize("build", [OpenRouterClient, new_client, get_client])
+    def test_any_other_value_is_refused_when_a_client_is_built(self, monkeypatch, build):
+        monkeypatch.setenv(self.VAR, " Maybe ")
+        send = MagicMock()
+        monkeypatch.setattr("pw_core.clients.openrouter.httpx.post", send)
+        monkeypatch.setattr("pw_core.clients.openrouter.httpx.get", send)
+        for _ in range(2):
+            with pytest.raises(ConfigurationError) as refused:
+                build(api_key="k")
+            assert str(refused.value) == f"{self.VAR} must be 'allow' or 'deny', not 'maybe'."
+        send.assert_not_called()
+
+    def test_a_missing_key_is_reported_first(self, monkeypatch):
+        monkeypatch.setenv(self.VAR, "maybe")
+        with pytest.raises(OpenRouterError, match="OPENROUTER_API_KEY"):
+            OpenRouterClient(api_key="")
 
 
 class TestOpenRouterClientChat:

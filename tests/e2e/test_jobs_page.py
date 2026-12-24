@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import socketserver
+import threading
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -11,14 +14,19 @@ import pytest
 from fastapi.templating import Jinja2Templates
 from playwright.sync_api import Dialog, Page, Request, Route, expect
 
+from pw_core.db import transaction
 from pw_core.jobs import Job, JobRepo
 from pw_core.jobs.registry import register_kind
+from pw_core.jobs._schema import job_events, jobs
 
 pytestmark = pytest.mark.e2e
 
 KIND = "e2e_probe"
 LONG = "\n".join(f"line {n}" for n in range(200))
 REGION = "[data-pw-jobs-live]"
+NOTICE = "[data-pw-jobs-notice]"
+PARTIAL = re.compile("partial=1")
+CANCEL = re.compile("/cancel$")
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +49,42 @@ def held(page: Page) -> Page:
     page.clock.install(time=start)
     page.clock.pause_at(start)
     return page
+
+
+@pytest.fixture
+def dialogs(page: Page) -> list[str]:
+    """Every dialog the page opens, accepted."""
+    seen: list[str] = []
+
+    def accept(dialog: Dialog) -> None:
+        seen.append(f"{dialog.type}: {dialog.message}")
+        dialog.accept()
+
+    page.on("dialog", accept)
+    return seen
+
+
+@pytest.fixture
+def stalled(page: Page) -> Iterator[Callable[[int], str]]:
+    """URLs that answer with a status, headers and part of a body, and then nothing more."""
+    over = threading.Event()
+
+    class Stall(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            status = self.rfile.readline().split()[1].split(b"?")[0].strip(b"/")
+            head = b"HTTP/1.1 " + status + b" Stalled\r\nContent-Type: text/html\r\n"
+            self.wfile.write(head + b"Content-Length: 1000\r\n\r\n<p>")
+            over.wait(60)
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    with Server(("127.0.0.1", 0), Stall) as server:
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        yield lambda status: f"http://127.0.0.1:{server.server_address[1]}/{status}?partial=1"
+        page.goto("about:blank")  # drops the open request, which the browser would log
+        over.set()
+        server.shutdown()
 
 
 def _running_job(**progress) -> int:
@@ -69,6 +113,26 @@ def _handle_polls(page: Page, polls: list[Request], count: int = 1) -> None:
         page.clock.run_for(2000)
         page.wait_for_timeout(20)
     raise AssertionError(f"{len(polls)} polls sent, expected {wanted}")
+
+
+def _next_poll(page: Page) -> None:
+    """Advance the held clock to the poll that is due and wait until its reply has begun."""
+    with page.expect_response(PARTIAL):
+        page.clock.run_for(2000)
+
+
+def _assert_no_more_polls(page: Page, polls: list[Request]) -> None:
+    sent = len(polls)
+    for _ in range(30):
+        page.clock.run_for(2000)
+        page.wait_for_timeout(20)
+    assert len(polls) == sent
+
+
+def _assert_failed_loads_only(problems: list[str]) -> None:
+    """The browser logs each failed request itself; the script added nothing of its own."""
+    assert all("Failed to load resource" in p for p in problems)
+    problems.clear()
 
 
 def _mark(page: Page, selector: str = REGION) -> None:
@@ -291,7 +355,7 @@ def _scrolls(page: Page, places: dict[str, list[int]] | None = None) -> dict[str
 
 
 class TestFailure:
-    @pytest.mark.parametrize("status", [None, 500])
+    @pytest.mark.parametrize("status", [None, 429, 500])
     def test_polling_goes_on_after_a_failed_request(
         self, held, serve, polls, console_problems, status
     ):
@@ -309,6 +373,7 @@ class TestFailure:
         )
         _handle_polls(held, polls, 2)
         assert _marked(held)
+        expect(held.locator(NOTICE)).to_have_text("")
         held.unroute(re.compile("partial=1"))
         JobRepo().set_progress(job_id, current=2)
         _handle_polls(held, polls, 2)
@@ -316,19 +381,102 @@ class TestFailure:
         assert all("Failed to load resource" in p for p in console_problems)
         console_problems.clear()
 
+    @pytest.mark.parametrize("stall", ["no reply", "no end to the body"])
+    def test_a_poll_with_no_complete_reply_is_given_up_after_30_seconds(
+        self, held, serve, polls, stalled, stall
+    ):
+        job_id = _running_job(current=1, total=4)
+        held.goto(f"{serve()}/jobs/{job_id}")
+        given_up: list[Request] = []
+        held.on("requestfailed", given_up.append)
+        if stall == "no reply":
+            held.route(PARTIAL, lambda route: None)
+            with held.expect_request(PARTIAL):
+                held.clock.run_for(2000)
+        else:
+            held.route(PARTIAL, lambda route: route.continue_(url=stalled(200)))
+            _next_poll(held)
+        held.clock.run_for(29_900)
+        held.wait_for_timeout(200)
+        assert given_up == []
+        with held.expect_event("requestfailed"):
+            held.clock.run_for(100)
+        assert given_up == polls and len(polls) == 1
+        held.unroute(PARTIAL)
+        JobRepo().set_progress(job_id, current=2)
+        held.wait_for_timeout(200)  # the script arms the next timer
+        held.clock.run_for(1999)
+        held.wait_for_timeout(100)
+        assert len(polls) == 1
+        with held.expect_request(PARTIAL):
+            held.clock.run_for(1)
+        expect(held.locator(".pw-jobs")).to_contain_text("2/4")
+        expect(held.locator(NOTICE)).to_have_text("")
+
+
+class TestNotice:
+    @pytest.mark.parametrize("path", ["/jobs", "/jobs/{id}"])
+    def test_at_load_it_is_empty_and_takes_no_room(self, held, serve, path):
+        held.goto(serve() + path.format(id=_running_job()))
+        notice = held.locator(f".pw-jobs > {NOTICE}:first-child")
+        expect(notice).to_have_text("")
+        expect(notice).to_have_attribute("role", "status")
+        assert notice.get_attribute("class") is None
+        tops = "() => [...document.querySelectorAll('.pw-jobs *:not([role])')].map((el) => el.getBoundingClientRect().top)"
+        drawn = held.evaluate(tops)
+        notice.evaluate("(el) => el.remove()")
+        assert held.evaluate(tops) == drawn
+
+    @pytest.mark.parametrize(
+        ("status", "path"), [(401, "/jobs"), (403, "/jobs/{id}"), (404, "/jobs/{id}")]
+    )
+    def test_a_refused_poll_stops_polling_and_says_so(
+        self, held, serve, polls, console_problems, status, path
+    ):
+        held.goto(serve() + path.format(id=_running_job()))
+        _mark(held)
+        body = '<div data-pw-jobs-live="yes">from the refused reply</div>'
+        held.route(
+            PARTIAL,
+            lambda route: route.fulfill(status=status, content_type="text/html", body=body),
+        )
+        _next_poll(held)
+        notice = held.locator(NOTICE)
+        expect(notice).to_have_text(
+            f"Live updates stopped: the server answered {status}. Reload the page."
+        )
+        expect(notice).to_have_class("notice")
+        expect(notice).to_have_css("position", "sticky")
+        expect(notice).to_have_css("background-color", "rgb(244, 240, 217)")
+        _assert_no_more_polls(held, polls)
+        assert _marked(held)
+        _assert_failed_loads_only(console_problems)
+
+    def test_a_refused_poll_is_not_read_to_its_end(
+        self, held, serve, polls, stalled, console_problems
+    ):
+        held.goto(f"{serve()}/jobs/{_running_job()}")
+        held.route(PARTIAL, lambda route: route.continue_(url=stalled(404)))
+        _next_poll(held)
+        expect(held.locator(NOTICE)).to_contain_text("the server answered 404")
+        _assert_no_more_polls(held, polls)
+        _assert_failed_loads_only(console_problems)
+
+    def test_a_job_deleted_while_its_page_is_open(self, held, serve, polls, console_problems):
+        job_id = _running_job()
+        held.goto(f"{serve()}/jobs/{job_id}")
+        _handle_polls(held, polls)
+        with transaction() as conn:
+            conn.execute(job_events.delete().where(job_events.c.job_id == job_id))
+            conn.execute(jobs.delete().where(jobs.c.id == job_id))
+        _next_poll(held)
+        expect(held.locator(NOTICE)).to_contain_text("the server answered 404")
+        _assert_no_more_polls(held, polls)
+        expect(held.locator(".pw-jobs h1 .badge")).to_have_text("running")
+        _assert_failed_loads_only(console_problems)
+
 
 class TestCancel:
-    @pytest.fixture
-    def dialogs(self, page: Page) -> list[str]:
-        seen: list[str] = []
-
-        def accept(dialog: Dialog) -> None:
-            seen.append(f"{dialog.type}: {dialog.message}")
-            dialog.accept()
-
-        page.on("dialog", accept)
-        return seen
-
     def test_confirm_then_a_json_post_then_a_reload(self, held, serve, polls, dialogs):
         job_id = _running_job(current=1, total=4)
         base = serve()
@@ -354,10 +502,13 @@ class TestCancel:
         held.goto(f"{serve()}/jobs/{job_id}")
         sent: list[str] = []
         held.on("request", lambda r: sent.append(r.url))
-        held.on("dialog", lambda dialog: dialog.dismiss())
+        asked: list[str] = []
+        held.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.dismiss()))
         _mark(held)
-        held.get_by_role("button", name="Cancel job").click()
-        held.wait_for_timeout(200)
+        for _ in range(2):
+            held.get_by_role("button", name="Cancel job").click()
+            held.wait_for_timeout(200)
+        assert asked == ["Cancel this job?"] * 2
         assert sent == []
         assert _marked(held)
         assert JobRepo().get(job_id)["status"] == "running"
@@ -379,6 +530,92 @@ class TestCancel:
         expect(held.locator(".pw-jobs h1 .badge")).to_have_text("succeeded")
         assert ["409" in p for p in console_problems] == [True]
         console_problems.clear()
+
+    @pytest.mark.parametrize("status", [403, 404, 500])
+    def test_a_refused_cancel_names_the_status(
+        self, held, serve, polls, dialogs, console_problems, status
+    ):
+        job_id = _running_job()
+        held.goto(f"{serve()}/jobs/{job_id}")
+        held.route(CANCEL, lambda route: route.fulfill(status=status, body="{}"))
+        for _ in range(2):  # the page asks again after a failure
+            _assert_cancel_fails(held, f"The cancel request failed: the server answered {status}.")
+        assert len(dialogs) == 4
+        assert JobRepo().get(job_id)["status"] == "running"
+        _handle_polls(held, polls)
+        _assert_failed_loads_only(console_problems)
+
+    def test_a_refused_cancel_is_not_read_to_its_end(
+        self, held, serve, dialogs, stalled, console_problems
+    ):
+        held.goto(f"{serve()}/jobs/{_running_job()}")
+        held.route(CANCEL, lambda route: route.continue_(url=stalled(500)))
+        _assert_cancel_fails(held, "The cancel request failed: the server answered 500.")
+        _assert_failed_loads_only(console_problems)
+
+    def test_a_cancel_that_cannot_reach_the_server(
+        self, held, serve, polls, dialogs, console_problems
+    ):
+        job_id = _running_job()
+        held.goto(f"{serve()}/jobs/{job_id}")
+        held.route(CANCEL, lambda route: route.abort())
+        for _ in range(2):  # the page asks again after a failure
+            _assert_cancel_fails(held, "The cancel request got no answer from the server.")
+        assert [d.split(":")[0] for d in dialogs] == ["confirm", "alert"] * 2
+        assert JobRepo().get(job_id)["status"] == "running"
+        _handle_polls(held, polls)
+        _assert_failed_loads_only(console_problems)
+
+    def test_a_cancel_with_no_reply_is_given_up_after_30_seconds(self, held, serve, polls, dialogs):
+        job_id = _running_job()
+        held.goto(f"{serve()}/jobs/{job_id}")
+        held.evaluate("window.sameDocument = true")
+        held.route(CANCEL, lambda route: None)
+        button = held.get_by_role("button", name="Cancel job")
+        with held.expect_request(CANCEL):
+            button.click()
+        held.clock.run_for(29_900)
+        held.wait_for_timeout(200)
+        assert dialogs == ["confirm: Cancel this job?"]
+        with held.expect_event("dialog"):
+            held.clock.run_for(100)
+        assert dialogs[1:] == ["alert: The cancel request got no answer from the server."]
+        assert held.evaluate("window.sameDocument") is True
+        expect(button).to_be_visible()
+        assert JobRepo().get(job_id)["status"] == "running"
+        _handle_polls(held, polls)
+
+    def test_a_click_while_a_cancel_is_pending_does_nothing(
+        self, held, serve, dialogs, console_problems
+    ):
+        held.goto(f"{serve()}/jobs/{_running_job()}")
+        waiting: list[Route] = []
+        held.route(CANCEL, waiting.append)
+        button = held.get_by_role("button", name="Cancel job")
+        with held.expect_request(CANCEL):
+            button.click()
+        button.click()
+        held.wait_for_timeout(200)
+        assert dialogs == ["confirm: Cancel this job?"]
+        assert len(waiting) == 1
+        with held.expect_event("dialog"):
+            waiting[0].fulfill(status=500, body="{}")
+        with held.expect_request(CANCEL):
+            button.click()  # answered, so the next click asks again
+        assert dialogs[2:] == ["confirm: Cancel this job?"]
+        _assert_failed_loads_only(console_problems)
+
+
+def _assert_cancel_fails(page: Page, message: str) -> None:
+    """Click Cancel and confirm; the page then says ``message`` and stays as it is."""
+    page.evaluate("window.sameDocument = true")
+    button = page.locator("[data-pw-jobs-cancel]")
+    with page.expect_event("dialog", lambda d: d.type == "alert") as alert:
+        button.click()
+    assert alert.value.message == message
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.sameDocument") is True
+    expect(button).to_be_visible()
 
 
 class TestNoLiveRegion:
@@ -410,6 +647,13 @@ class TestNoLiveRegion:
         with held.expect_event("load"):
             held.get_by_text("Stop it").click()
         assert JobRepo().get(job_id)["status"] == "canceled"
+
+    def test_a_failed_cancel_is_reported(self, held, serve, tmp_path, dialogs, console_problems):
+        partial = {"pw_jobs/detail_live.html": self.PARTIAL % "{{ job.id }}"}
+        held.goto(f"{serve(templates=_templates(tmp_path, partial))}/jobs/{_running_job()}")
+        held.route(CANCEL, lambda route: route.fulfill(status=500, body="{}"))
+        _assert_cancel_fails(held, "The cancel request failed: the server answered 500.")
+        _assert_failed_loads_only(console_problems)
 
     def test_a_region_removed_after_load_ends_the_polling(self, held, serve, polls):
         held.goto(f"{serve()}/jobs/{_running_job()}")

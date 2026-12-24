@@ -30,15 +30,22 @@ def _rates(input: float, output: float, cache_read: float) -> ModelRates:
     )
 
 
+_FABLE_5_2 = _rates(8.0, 40.0, 0.2)
 _FABLE_5_1 = _rates(10.0, 50.0, 0.25)
 _FABLE_5 = _rates(10.0, 50.0, 1.0)
 _OPUS_4_5_UP = _rates(5.0, 25.0, 0.5)
 
 ANTHROPIC: dict[str, ModelRates] = {
+    # A dated 5 (OpenRouter's claude-mythos-5-20260609) also starts with "-5-2".
+    "claude-fable-5-20": _FABLE_5,
+    "claude-mythos-5-20": _FABLE_5,
+    "claude-fable-5-2": _FABLE_5_2,
+    "claude-mythos-5-2": _FABLE_5_2,
     "claude-fable-5-1": _FABLE_5_1,
     "claude-mythos-5-1": _FABLE_5_1,
     "claude-fable-5": _FABLE_5,
     "claude-mythos-5": _FABLE_5,
+    "claude-opus-5-6": _rates(4.0, 20.0, 0.2),
     "claude-opus-5-5": _rates(4.0, 20.0, 0.2),
     "claude-opus-5": _OPUS_4_5_UP,
     "claude-opus-4-8": _OPUS_4_5_UP,
@@ -46,6 +53,7 @@ ANTHROPIC: dict[str, ModelRates] = {
     "claude-opus-4-6": _OPUS_4_5_UP,
     "claude-opus-4-5": _OPUS_4_5_UP,
     "claude-opus-4": _rates(15.0, 75.0, 1.5),
+    "claude-sonnet-5-6": _rates(2.0, 10.0, 0.1),
     "claude-sonnet-5-5": _rates(2.0, 10.0, 0.1),
     "claude-sonnet-5": _rates(2.0, 10.0, 0.2),
     "claude-sonnet-4": _rates(3.0, 15.0, 0.3),

@@ -142,9 +142,9 @@ Typical shapes, by project type. Anything importing `pw_core.clients` / `pw_core
 | Full-stack web app, SQLite | `pw-core[full,llm]~=1.0` (SQLite driver is stdlib) |
 | Batch document pipeline (no web) | `pw-core[image-phash,tracking,llm]~=1.0` |
 | CLI on the Typer scaffold, no LLM | `pw-core[cli]~=1.0` |
-| Foundation-only tool (no pw-core at all) | `pw-foundation~=1.0` alone — `bin/new-consumer --base-only` scaffolds one |
+| Foundation-only tool (no pw-core at all) | `pw-foundation~=1.0` alone. `bin/new-consumer --base-only` scaffolds one, pinned to the current minor |
 
-Every pw-core profile also declares `pw-foundation~=1.0`.
+Every pw-core profile also declares `pw-foundation`.
 
 ## Updating the dependency
 
@@ -165,7 +165,7 @@ git add -A && git commit -m "what changed"
 #    which runs every job in test.yml (Postgres and MySQL included), builds the
 #    sdist/wheel, and uploads to PyPI only if all of them pass
 git tag vX.Y.Z
-git push origin main --tags
+git push origin main vX.Y.Z
 
 # 3. A new major only: bump the compatible-release pin in each consumer's
 #    pyproject.toml (a ~=1.0 pin takes every 1.x release as is)

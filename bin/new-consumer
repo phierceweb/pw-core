@@ -3,10 +3,11 @@
 
     bin/new-consumer <name> --layout {lib|app} [--extras cli,llm] [--base-only] [--dest DIR]
 
-Stamps a runnable, conformant project: a `pyproject.toml` pinning pw-foundation and pw-core
-(at this checkout's version) with the chosen extras, `bin/` wrappers, the layout's skeleton,
+Stamps a runnable, conformant project: a `pyproject.toml` pinning the current minor of
+pw-foundation and pw-core with the chosen extras, `bin/` wrappers, the layout's skeleton,
 `.ai/` stubs (the starter rules arrive from `pw-setup` at `bin/setup`), and a day-1 vertical
-slice so `bin/run` works immediately after `bin/setup`.
+slice so `bin/run` works immediately after `bin/setup`. `postgres` among the extras also stamps
+`bin/test-pg`, which runs the tests on a throwaway Postgres database.
 
 `--base-only` (lib layout) depends on pw-foundation alone. A template file with a base-only
 twin — `x_base.py` beside `x.py`, `X.base.md` beside `X.md` — is replaced by that twin, so the
@@ -23,18 +24,34 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 PW_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXTRAS = {"lib": "cli", "app": "full"}
-BASE_PIN = "pw-foundation~=1.0"
+_POSTGRES_ONLY = ("bin", "test-pg")
 _BASE_TWIN = re.compile(r"^(?P<stem>.+?)(?:_base(?P<py>\.py)|\.base(?P<ext>\.[A-Za-z]+))$")
 
 
+def _project(checkout: Path) -> dict[str, Any]:
+    return tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+
+def _minor_pin(dist: str, checkout: Path) -> str:
+    """``dist`` on the checkout's ``major.minor``, admitting every later release of that major."""
+    major, minor = _project(checkout)["version"].split(".")[:2]
+    return f"{dist}~={major}.{minor}"
+
+
 def core_pin(extras: str) -> str:
-    """pw-core on this checkout's ``major.minor``, admitting every later release of that major."""
-    meta = tomllib.loads((PW_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    major, minor = meta["project"]["version"].split(".")[:2]
-    return f"pw-core[{extras}]~={major}.{minor}"
+    return _minor_pin(f"pw-core[{extras}]", PW_ROOT)
+
+
+def base_pin() -> str:
+    """pw-foundation on the checkout beside this one, or as pw-core requires it without one."""
+    sibling = PW_ROOT.parent / "pw-foundation"
+    if (sibling / "pyproject.toml").is_file():
+        return _minor_pin("pw-foundation", sibling)
+    return next(d for d in _project(PW_ROOT)["dependencies"] if d.startswith("pw-foundation"))
 
 
 def _twin_name(name: str) -> str | None:
@@ -68,7 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--extras",
         default=None,
-        help="pw-core extras, comma-separated. Default: cli (lib) / full (app).",
+        help="pw-core extras, comma-separated. Default: cli (lib) / full (app). "
+        "postgres also stamps bin/test-pg.",
     )
     p.add_argument(
         "--base-only",
@@ -88,19 +106,19 @@ def main(argv: list[str] | None = None) -> int:
     pkg = _pkg_name(name)
     extras = args.extras or DEFAULT_EXTRAS[args.layout]
     siblings = ["pw-foundation"] + ([] if args.base_only else ["pw-core"])
-    pins = [BASE_PIN] + ([] if args.base_only else [core_pin(extras)])
-    note = "the pw-foundation pin takes every 1.x release"
-    if not args.base_only:
-        note += "; the pw-core pin takes every later release of its major"
-    deps = "\n".join([f"    # {note}.", *(f'    "{pin}",' for pin in pins)])
+    pins = [base_pin()] + ([] if args.base_only else [core_pin(extras)])
+    note = "    # ~= takes every later release of the same major."
+    deps = "\n".join([note, *(f'    "{pin}",' for pin in pins)])
     tokens = {
         "__NAME__": name,
         "__PKG__": pkg,
+        "__ENV__": pkg.upper(),
         "__EXTRAS__": extras,
         '    "__DEPS__",': deps,
         "__SIBLINGS__": " ".join(siblings),
         "__DOCS_LINKS__": "\n".join(f"docs/{s}" for s in siblings),
     }
+    postgres = not args.base_only and "postgres" in [e.strip() for e in extras.split(",")]
     template = PW_ROOT / "templates" / f"consumer-{args.layout}"
     if not template.is_dir():
         sys.exit(f"error: template not found: {template}")
@@ -113,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     skip_dirs = {"__pycache__", ".ruff_cache", ".pytest_cache", ".mypy_cache"}
     for src in sorted(template.rglob("*")):
         if src.is_dir() or skip_dirs.intersection(src.parts) or src.suffix == ".pyc":
+            continue
+        if src.relative_to(template).parts == _POSTGRES_ONLY and not postgres:
             continue
         twin = _twin_name(src.name)
         if twin is not None:

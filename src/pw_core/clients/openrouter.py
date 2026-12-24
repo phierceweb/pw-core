@@ -3,7 +3,7 @@ OpenRouter API client.
 
 Thin wrapper around the OpenAI-compatible chat completions endpoint:
   - Configurable per-request timeout
-  - Provider ignore list
+  - Provider ignore list and data policy
   - Usage tracking (tokens + cost + duration)
   - Module-level singleton with lazy init
 
@@ -41,6 +41,7 @@ from pw_core.clients._openrouter_reply import decode_reply, read_completion
 from pw_core.clients._openrouter_request import (
     _CONNECT_TIMEOUT_ENV_VAR as _CONNECT_TIMEOUT_ENV_VAR,
     build_body,
+    data_collection_from_env,
 )
 from pw_core.clients._openrouter_retry import (
     _RETRY_AFTER_CAP_SECONDS as _RETRY_AFTER_CAP_SECONDS,
@@ -71,6 +72,8 @@ class OpenRouterClient:
         app_url: Application URL sent in HTTP-Referer header.
         provider_ignore: List of providers to exclude from routing.
         request_timeout: Per-request socket timeout in seconds.
+
+    ``OPENROUTER_DATA_COLLECTION`` is read here, once, so a client built by hand has it too.
     """
 
     def __init__(
@@ -86,6 +89,7 @@ class OpenRouterClient:
     ) -> None:
         if not api_key:
             raise OpenRouterError("OPENROUTER_API_KEY not set. Add it to .env.")
+        self.data_collection = data_collection_from_env()
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.app_name = app_name
@@ -133,6 +137,7 @@ class OpenRouterClient:
             response_format=response_format,
             extra=kwargs,
             provider_ignore=self.provider_ignore,
+            data_collection=self.data_collection,
         )
 
         req_timeout = timeout or self.request_timeout
